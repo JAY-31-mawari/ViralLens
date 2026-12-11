@@ -6,27 +6,28 @@ export const EMBEDDING_DIMENSION = 768;
 
 type EmbeddingTaskType = "RETRIEVAL_DOCUMENT" | "RETRIEVAL_QUERY";
 
-interface EmbedContentResponse {
+interface GoogleErrorPayload {
+  error?: { message?: string; status?: string };
+}
+
+interface EmbedContentResponse extends GoogleErrorPayload {
   embedding?: {
     values?: number[];
   };
-  error?: { message?: string };
 }
 
-interface BatchEmbedResponse {
+interface BatchEmbedResponse extends GoogleErrorPayload {
   embeddings?: Array<{
     values?: number[];
   }>;
-  error?: { message?: string };
 }
 
-interface GenerateContentResponse {
+interface GenerateContentResponse extends GoogleErrorPayload {
   candidates?: Array<{
     content?: {
       parts?: Array<{ text?: string }>;
     };
   }>;
-  error?: { message?: string };
 }
 
 export interface RerankCandidate {
@@ -53,6 +54,85 @@ export function toPgVectorLiteral(vector: number[]): string {
   return `[${vector.join(",")}]`;
 }
 
+let keyCursor = 0;
+
+function isRetryableKeyError(status: number, message: string): boolean {
+  if ([401, 403, 429, 500, 502, 503, 504].includes(status)) {
+    return true;
+  }
+  const lower = message.toLowerCase();
+  return (
+    lower.includes("quota") ||
+    lower.includes("rate limit") ||
+    lower.includes("resource_exhausted") ||
+    lower.includes("api key") ||
+    lower.includes("high demand")
+  );
+}
+
+/**
+ * Calls Google AI Studio using round-robin key rotation and automatic failover
+ * across all comma-separated keys in GOOGLE_LLM_KEY.
+ */
+async function callGoogleAiWithRotation<T extends GoogleErrorPayload>(
+  endpointPath: string,
+  body: unknown,
+  validate: (data: T) => boolean,
+  operationName: string
+): Promise<T> {
+  const keys = env.googleLlmKeys;
+  const startIdx = keyCursor % keys.length;
+  keyCursor = (keyCursor + 1) % keys.length;
+
+  let lastError = "Unknown Google AI error";
+
+  for (let attempt = 0; attempt < keys.length; attempt++) {
+    const idx = (startIdx + attempt) % keys.length;
+    const apiKey = keys[idx];
+    const url = `${GOOGLE_AI_BASE}${endpointPath}?key=${encodeURIComponent(
+      apiKey
+    )}`;
+
+    try {
+      const res = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+
+      const data = (await res.json().catch(() => ({}))) as T;
+      if (res.ok && validate(data)) {
+        return data;
+      }
+
+      const errMsg = data.error?.message || res.statusText || `HTTP ${res.status}`;
+      lastError = errMsg;
+
+      if (attempt < keys.length - 1 && isRetryableKeyError(res.status, errMsg)) {
+        console.warn(
+          `${operationName}: key #${idx + 1} failed (${res.status}), rotating to next key.`
+        );
+        continue;
+      }
+
+      throw new AppError(`${operationName} failed: ${errMsg}`, 502);
+    } catch (err) {
+      if (err instanceof AppError) {
+        throw err;
+      }
+      lastError = err instanceof Error ? err.message : String(err);
+      if (attempt < keys.length - 1) {
+        console.warn(
+          `${operationName}: key #${idx + 1} network error, rotating to next key.`
+        );
+        continue;
+      }
+    }
+  }
+
+  throw new AppError(`${operationName} failed: ${lastError}`, 502);
+}
+
 /**
  * Generates a 768-d embedding vector using Google AI Studio.
  */
@@ -66,30 +146,19 @@ export async function embedText(
   }
 
   const model = env.geminiEmbeddingModel;
-  const url = `${GOOGLE_AI_BASE}/models/${model}:embedContent?key=${encodeURIComponent(
-    env.googleLlmKey
-  )}`;
-
-  const res = await fetch(url, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
+  const data = await callGoogleAiWithRotation<EmbedContentResponse>(
+    `/models/${model}:embedContent`,
+    {
       model: `models/${model}`,
       content: { parts: [{ text: clean }] },
       taskType,
       outputDimensionality: EMBEDDING_DIMENSION,
-    }),
-  });
+    },
+    (d) => Array.isArray(d.embedding?.values),
+    "Google AI embedding"
+  );
 
-  const data = (await res.json().catch(() => ({}))) as EmbedContentResponse;
-  if (!res.ok || !data.embedding?.values) {
-    throw new AppError(
-      `Google AI embedding failed: ${data.error?.message || res.statusText}`,
-      502
-    );
-  }
-
-  return data.embedding.values;
+  return data.embedding!.values!;
 }
 
 /**
@@ -102,10 +171,6 @@ export async function embedBatch(
   if (texts.length === 0) return [];
 
   const model = env.geminiEmbeddingModel;
-  const url = `${GOOGLE_AI_BASE}/models/${model}:batchEmbedContents?key=${encodeURIComponent(
-    env.googleLlmKey
-  )}`;
-
   const batchSize = 50;
   const allVectors: number[][] = [];
 
@@ -118,21 +183,14 @@ export async function embedBatch(
       outputDimensionality: EMBEDDING_DIMENSION,
     }));
 
-    const res = await fetch(url, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ requests }),
-    });
+    const data = await callGoogleAiWithRotation<BatchEmbedResponse>(
+      `/models/${model}:batchEmbedContents`,
+      { requests },
+      (d) => Array.isArray(d.embeddings) && d.embeddings.length === slice.length,
+      "Google AI batch embedding"
+    );
 
-    const data = (await res.json().catch(() => ({}))) as BatchEmbedResponse;
-    if (!res.ok || !data.embeddings || data.embeddings.length !== slice.length) {
-      throw new AppError(
-        `Google AI batch embedding failed: ${data.error?.message || res.statusText}`,
-        502
-      );
-    }
-
-    for (const emb of data.embeddings) {
+    for (const emb of data.embeddings!) {
       if (!emb.values) {
         throw new AppError("Google AI returned an empty embedding vector", 502);
       }
@@ -157,10 +215,6 @@ export async function rerankChunks(
   }
 
   const model = env.geminiRerankModel;
-  const url = `${GOOGLE_AI_BASE}/models/${model}:generateContent?key=${encodeURIComponent(
-    env.googleLlmKey
-  )}`;
-
   const formattedCandidates = candidates.map((c, idx) => ({
     index: idx,
     documentName: c.documentName,
@@ -185,24 +239,20 @@ Return ONLY a JSON array of objects with fields:
 - "reason": string (brief 1-sentence reason)`;
 
   try {
-    const res = await fetch(url, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
+    const data = await callGoogleAiWithRotation<GenerateContentResponse>(
+      `/models/${model}:generateContent`,
+      {
         contents: [{ role: "user", parts: [{ text: prompt }] }],
         generationConfig: {
           temperature: 0,
           responseMimeType: "application/json",
         },
-      }),
-    });
+      },
+      (d) => Boolean(d.candidates?.[0]?.content?.parts?.[0]?.text),
+      "Google AI reranker"
+    );
 
-    const data = (await res.json().catch(() => ({}))) as GenerateContentResponse;
-    const rawJson = data.candidates?.[0]?.content?.parts?.[0]?.text;
-    if (!res.ok || !rawJson) {
-      throw new Error(data.error?.message || "Empty reranker response");
-    }
-
+    const rawJson = data.candidates![0].content!.parts![0].text!;
     const parsed = JSON.parse(rawJson) as Array<{
       index: number;
       score: number;
@@ -253,10 +303,6 @@ export async function generateGroundedAnswer(
   }
 
   const model = env.geminiRerankModel;
-  const url = `${GOOGLE_AI_BASE}/models/${model}:generateContent?key=${encodeURIComponent(
-    env.googleLlmKey
-  )}`;
-
   const context = chunks
     .map(
       (c, i) =>
@@ -280,25 +326,15 @@ ${context}
 
 User Question: ${queryText}`;
 
-  const res = await fetch(url, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
+  const data = await callGoogleAiWithRotation<GenerateContentResponse>(
+    `/models/${model}:generateContent`,
+    {
       contents: [{ role: "user", parts: [{ text: prompt }] }],
       generationConfig: { temperature: 0.2, maxOutputTokens: 1024 },
-    }),
-  });
+    },
+    (d) => Boolean(d.candidates?.[0]?.content?.parts?.[0]?.text?.trim()),
+    "Google AI answer generation"
+  );
 
-  const data = (await res.json().catch(() => ({}))) as GenerateContentResponse;
-  const text = data.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
-  if (!res.ok || !text) {
-    throw new AppError(
-      `Google AI answer generation failed: ${
-        data.error?.message || res.statusText
-      }`,
-      502
-    );
-  }
-
-  return text;
+  return data.candidates![0].content!.parts![0].text!.trim();
 }
