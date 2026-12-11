@@ -159,3 +159,96 @@ export async function apiChatWithDocuments(
     body: JSON.stringify({ query, topK }),
   });
 }
+
+export async function apiChatWithDocumentsStream(
+  query: string,
+  handlers: {
+    onStatus?: (message: string) => void;
+    onSources?: (sources: ChatSource[]) => void;
+    onToken?: (token: string) => void;
+  },
+  topK = 5
+): Promise<void> {
+  const token = getAuthToken();
+  const headers = new Headers({ "Content-Type": "application/json" });
+  if (token) {
+    headers.set("Authorization", `Bearer ${token}`);
+  }
+
+  let response: Response;
+  try {
+    response = await fetch(`${API_BASE_URL}/api/documents/chat/stream`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ query, topK }),
+    });
+  } catch {
+    throw new Error(
+      "Unable to reach the backend server. Make sure it is running on " +
+        API_BASE_URL
+    );
+  }
+
+  if (!response.ok || !response.body) {
+    const errData = (await response.json().catch(() => ({}))) as {
+      error?: string;
+    };
+    throw new Error(errData.error || `Request failed (${response.status})`);
+  }
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+
+  const processEventBlock = (block: string) => {
+    const lines = block.split(/\r?\n/);
+    let eventName = "message";
+    const dataLines: string[] = [];
+
+    for (const line of lines) {
+      if (line.startsWith("event:")) {
+        eventName = line.slice(6).trim();
+      } else if (line.startsWith("data:")) {
+        dataLines.push(line.slice(5).trim());
+      }
+    }
+
+    if (dataLines.length === 0) return;
+    const rawData = dataLines.join("\n");
+    const payload = JSON.parse(rawData) as {
+      message?: string;
+      sources?: ChatSource[];
+      text?: string;
+      error?: string;
+    };
+
+    if (eventName === "status" && payload.message) {
+      handlers.onStatus?.(payload.message);
+    } else if (eventName === "sources" && payload.sources) {
+      handlers.onSources?.(payload.sources);
+    } else if (eventName === "token" && payload.text) {
+      handlers.onToken?.(payload.text);
+    } else if (eventName === "error") {
+      throw new Error(payload.error || "Streaming error occurred");
+    }
+  };
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+
+    buffer += decoder.decode(value, { stream: true });
+    const blocks = buffer.split(/\r?\n\r?\n/);
+    buffer = blocks.pop() ?? "";
+
+    for (const block of blocks) {
+      if (block.trim()) {
+        processEventBlock(block);
+      }
+    }
+  }
+
+  if (buffer.trim()) {
+    processEventBlock(buffer);
+  }
+}

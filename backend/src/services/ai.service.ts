@@ -337,3 +337,142 @@ User Question: ${queryText}`;
 
   return data.candidates![0].content!.parts![0].text!.trim();
 }
+
+function buildGroundedPrompt(queryText: string, chunks: RerankedChunk[]): string {
+  const context = chunks
+    .map(
+      (c, i) =>
+        `[Source ${i + 1}: ${c.documentName} (v${c.version}), Page ${
+          c.pageNumber
+        }${
+          c.headings.length ? ` | Headings: ${c.headings.join(", ")}` : ""
+        }]\n${c.content}`
+    )
+    .join("\n\n---\n\n");
+
+  return `You are ViralLens, a helpful document-based assistant.
+Answer the user's questions using only the information available in their uploaded documents. Do not use outside knowledge, assumptions, or internet information. If the answer is not found in the documents, politely say that you couldn't find the information. Never make up facts or details. Keep responses clear, concise, friendly, and professional.
+If the sources contain tables, preserve key numbers and facts accurately.
+Do NOT mention document names, source citations, page numbers, or version numbers in your answer, as sources and versions are already displayed separately below your response.
+Write in clean, natural plain text. Do NOT use Markdown formatting characters such as **, *, ##, #, or backticks. Use simple line breaks or "• " for lists.
+
+Sources:
+${context}
+
+User Question: ${queryText}`;
+}
+
+/**
+ * Streams a grounded RAG answer token-by-token from Google AI Studio using SSE,
+ * with automatic key rotation/failover before streaming begins.
+ */
+export async function streamGroundedAnswer(
+  queryText: string,
+  chunks: RerankedChunk[],
+  onToken: (token: string) => void
+): Promise<string> {
+  if (chunks.length === 0) {
+    const fallback =
+      "I couldn't find any relevant information in your uploaded documents. Try uploading a document or rephrasing your question.";
+    onToken(fallback);
+    return fallback;
+  }
+
+  const model = env.geminiRerankModel;
+  const prompt = buildGroundedPrompt(queryText, chunks);
+  const body = {
+    contents: [{ role: "user", parts: [{ text: prompt }] }],
+    generationConfig: { temperature: 0.2, maxOutputTokens: 1024 },
+  };
+
+  const keys = env.googleLlmKeys;
+  const startIdx = keyCursor % keys.length;
+  keyCursor = (keyCursor + 1) % keys.length;
+
+  let lastError = "Unknown Google AI streaming error";
+
+  for (let attempt = 0; attempt < keys.length; attempt++) {
+    const idx = (startIdx + attempt) % keys.length;
+    const apiKey = keys[idx];
+    const url = `${GOOGLE_AI_BASE}/models/${model}:streamGenerateContent?alt=sse&key=${encodeURIComponent(
+      apiKey
+    )}`;
+
+    try {
+      const res = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+
+      if (!res.ok || !res.body) {
+        const errPayload = (await res
+          .json()
+          .catch(() => ({}))) as GoogleErrorPayload;
+        const errMsg =
+          errPayload.error?.message || res.statusText || `HTTP ${res.status}`;
+        lastError = errMsg;
+
+        if (
+          attempt < keys.length - 1 &&
+          isRetryableKeyError(res.status, errMsg)
+        ) {
+          console.warn(
+            `Google AI stream: key #${idx + 1} failed (${res.status}), rotating to next key.`
+          );
+          continue;
+        }
+        throw new AppError(`Google AI answer streaming failed: ${errMsg}`, 502);
+      }
+
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+      let fullText = "";
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split(/\r?\n/);
+        buffer = lines.pop() ?? "";
+
+        for (const line of lines) {
+          const trimmed = line.trim();
+          if (!trimmed.startsWith("data:")) continue;
+          const jsonStr = trimmed.slice(5).trim();
+          if (!jsonStr || jsonStr === "[DONE]") continue;
+
+          try {
+            const parsed = JSON.parse(jsonStr) as GenerateContentResponse;
+            const delta = parsed.candidates?.[0]?.content?.parts
+              ?.map((p) => p.text ?? "")
+              .join("");
+            if (delta) {
+              fullText += delta;
+              onToken(delta);
+            }
+          } catch {
+            // Ignore partial/malformed SSE JSON frames
+          }
+        }
+      }
+
+      return fullText.trim();
+    } catch (err) {
+      if (err instanceof AppError) {
+        throw err;
+      }
+      lastError = err instanceof Error ? err.message : String(err);
+      if (attempt < keys.length - 1) {
+        console.warn(
+          `Google AI stream: key #${idx + 1} network error, rotating to next key.`
+        );
+        continue;
+      }
+    }
+  }
+
+  throw new AppError(`Google AI answer streaming failed: ${lastError}`, 502);
+}

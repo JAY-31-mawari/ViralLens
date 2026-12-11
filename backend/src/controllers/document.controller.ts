@@ -7,6 +7,7 @@ import {
 } from "../services/document.service";
 import {
   hybridSearchAndRerank,
+  ragChatStreamWithDocuments,
   ragChatWithDocuments,
 } from "../services/rag.service";
 import { AppError } from "../utils/appError";
@@ -125,5 +126,55 @@ export async function chatWithDocuments(
     res.status(200).json(result);
   } catch (err) {
     next(err);
+  }
+}
+
+export async function chatWithDocumentsStream(
+  req: Request,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
+  if (!req.user) {
+    next(new AppError("Unauthorized", 401));
+    return;
+  }
+
+  const { query, topK } = req.body as { query?: string; topK?: number };
+  if (!query?.trim()) {
+    next(new AppError("Question is required", 400));
+    return;
+  }
+
+  res.setHeader("Content-Type", "text/event-stream");
+  res.setHeader("Cache-Control", "no-cache, no-transform");
+  res.setHeader("Connection", "keep-alive");
+  res.setHeader("X-Accel-Buffering", "no");
+  res.flushHeaders?.();
+
+  const sendEvent = (event: string, data: unknown) => {
+    if (res.writableEnded) return;
+    res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+  };
+
+  try {
+    await ragChatStreamWithDocuments(
+      {
+        userId: req.user.userId,
+        query,
+        topK,
+      },
+      {
+        onStatus: (message) => sendEvent("status", { message }),
+        onSources: (sources, stats) => sendEvent("sources", { sources, stats }),
+        onToken: (text) => sendEvent("token", { text }),
+      }
+    );
+    sendEvent("done", { ok: true });
+    res.end();
+  } catch (err) {
+    const message =
+      err instanceof Error ? err.message : "Failed to stream response";
+    sendEvent("error", { error: message });
+    res.end();
   }
 }

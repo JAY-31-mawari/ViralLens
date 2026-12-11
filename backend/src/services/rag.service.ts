@@ -8,6 +8,7 @@ import {
   RerankCandidate,
   rerankChunks,
   RerankedChunk,
+  streamGroundedAnswer,
   toPgVectorLiteral,
 } from "./ai.service";
 import { bm25Search, Bm25Document } from "./bm25.service";
@@ -310,4 +311,91 @@ export async function ragChatWithDocuments(params: {
     })),
     stats: search.stats,
   };
+}
+
+export async function ragChatStreamWithDocuments(
+  params: {
+    userId: string;
+    query: string;
+    topK?: number;
+  },
+  callbacks: {
+    onStatus?: (message: string) => void;
+    onSources: (
+      sources: Array<{
+        documentId: string;
+        documentName: string;
+        version: number;
+        pageNumber: number;
+        headings: string[];
+        subheadings: string[];
+        rerankScore: number;
+        vectorScore: number;
+        keywordScore: number;
+        snippet: string;
+      }>,
+      stats: HybridSearchResult["stats"]
+    ) => void;
+    onToken: (token: string) => void;
+  }
+): Promise<void> {
+  const cleanQuery = params.query?.trim();
+  if (!cleanQuery) {
+    throw new AppError("Question is required", 400);
+  }
+
+  callbacks.onStatus?.("Checking workspace documents...");
+
+  const hasDocsRes = await dbQuery<{ has_docs: boolean }>(
+    `SELECT EXISTS(
+       SELECT 1 FROM documents
+       WHERE user_id = $1 AND is_latest = TRUE
+     ) AS has_docs`,
+    [params.userId]
+  );
+
+  if (!hasDocsRes.rows[0]?.has_docs) {
+    callbacks.onSources([], {
+      vectorMatches: 0,
+      keywordMatches: 0,
+      fusedCandidates: 0,
+      returned: 0,
+    });
+    callbacks.onToken(
+      "You have not uploaded any documents yet. Please upload a PDF, TXT, or Markdown document first so I can answer based on your files."
+    );
+    return;
+  }
+
+  callbacks.onStatus?.("Searching & reranking your documents...");
+
+  const search = await hybridSearchAndRerank({
+    ...params,
+    query: cleanQuery,
+  });
+
+  const sources = search.results.map((r) => ({
+    documentId: r.documentId,
+    documentName: r.documentName,
+    version: r.version,
+    pageNumber: r.pageNumber,
+    headings: r.headings,
+    subheadings: r.subheadings,
+    rerankScore: r.rerankScore,
+    vectorScore: r.vectorScore,
+    keywordScore: r.keywordScore,
+    snippet: r.content.slice(0, 220),
+  }));
+
+  callbacks.onSources(sources, search.stats);
+
+  if (search.results.length === 0) {
+    callbacks.onToken(
+      "I couldn't find any relevant information in your uploaded documents for that question. Try rephrasing or uploading a document that covers this topic."
+    );
+    return;
+  }
+
+  callbacks.onStatus?.("Generating answer...");
+  await streamGroundedAnswer(search.query, search.results, callbacks.onToken);
 }

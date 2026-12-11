@@ -16,7 +16,7 @@ import {
 import type { ChatMessage, DocumentItem, User } from "@/types";
 import { getUserMessages, saveUserMessages } from "@/lib/storage";
 import {
-  apiChatWithDocuments,
+  apiChatWithDocumentsStream,
   apiDeleteDocument,
   apiListDocuments,
   apiUploadDocuments,
@@ -79,6 +79,9 @@ export function ChatWorkspace({
   const [isUploading, setIsUploading] = useState(false);
   const [uploadingFiles, setUploadingFiles] = useState<string[]>([]);
   const [isThinking, setIsThinking] = useState(false);
+  const [streamStatus, setStreamStatus] = useState<string>(
+    "Searching & reranking your documents..."
+  );
   const [uploadNotice, setUploadNotice] = useState<string | null>(null);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
 
@@ -192,38 +195,67 @@ export function ChatWorkspace({
       createdAt: new Date().toISOString(),
     };
 
-    const nextMessages = [...messages, userMsg];
-    updateMessages(nextMessages);
+    const assistantId = crypto.randomUUID();
+    const initialAssistantMsg: ChatMessage = {
+      id: assistantId,
+      role: "assistant",
+      content: "",
+      createdAt: new Date().toISOString(),
+    };
+
+    let liveMessages = [...messages, userMsg, initialAssistantMsg];
+    setMessages(liveMessages);
     setInput("");
     setIsThinking(true);
+    setStreamStatus("Searching your documents...");
+
+    const updateAssistant = (
+      updater: (msg: ChatMessage) => ChatMessage
+    ) => {
+      liveMessages = liveMessages.map((m) =>
+        m.id === assistantId ? updater(m) : m
+      );
+      setMessages(liveMessages);
+    };
 
     try {
-      const response = await apiChatWithDocuments(trimmed, 5);
-      const uniqueDocs = Array.from(
-        new Set(response.sources.map((s) => s.documentName))
+      await apiChatWithDocumentsStream(
+        trimmed,
+        {
+          onStatus: (statusMsg) => {
+            setStreamStatus(statusMsg);
+          },
+          onSources: (sources) => {
+            const uniqueDocs = Array.from(
+              new Set(sources.map((s) => s.documentName))
+            );
+            updateAssistant((m) => ({
+              ...m,
+              referencedDocs: uniqueDocs,
+              sources,
+            }));
+          },
+          onToken: (token) => {
+            updateAssistant((m) => ({
+              ...m,
+              content: m.content + token,
+            }));
+          },
+        },
+        5
       );
 
-      const assistantMsg: ChatMessage = {
-        id: crypto.randomUUID(),
-        role: "assistant",
-        content: response.answer,
-        createdAt: new Date().toISOString(),
-        referencedDocs: uniqueDocs,
-        sources: response.sources,
-      };
-
-      updateMessages([...nextMessages, assistantMsg]);
+      saveUserMessages(user.id, liveMessages);
     } catch (err) {
       const message =
         err instanceof Error ? err.message : "Failed to get response";
       setErrorBanner(message);
-      const errorMsg: ChatMessage = {
-        id: crypto.randomUUID(),
-        role: "assistant",
-        content: `Unable to process your request: ${message}`,
-        createdAt: new Date().toISOString(),
-      };
-      updateMessages([...nextMessages, errorMsg]);
+      updateAssistant((m) => ({
+        ...m,
+        content:
+          m.content || `Unable to process your request: ${message}`,
+      }));
+      saveUserMessages(user.id, liveMessages);
     } finally {
       setIsThinking(false);
     }
@@ -631,7 +663,14 @@ export function ChatWorkspace({
                         >
                           <div className="whitespace-pre-wrap">
                             {msg.role === "assistant"
-                              ? renderTextWithVersionHighlight(msg.content)
+                              ? msg.content
+                                ? renderTextWithVersionHighlight(msg.content)
+                                : isThinking && (
+                                    <span className="inline-flex items-center gap-2 text-xs text-[#787774]">
+                                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                      {streamStatus}
+                                    </span>
+                                  )
                               : msg.content}
                           </div>
 
@@ -677,13 +716,6 @@ export function ChatWorkspace({
                       </div>
                     ))}
 
-                    {isThinking && (
-                      <div className="flex justify-start">
-                        <div className="rounded-xl border border-[#e5e7eb] bg-white px-4 py-3 text-xs text-[#787774]">
-                          Searching &amp; reranking your documents...
-                        </div>
-                      </div>
-                    )}
                     <div ref={messagesEndRef} />
                   </div>
                 )}

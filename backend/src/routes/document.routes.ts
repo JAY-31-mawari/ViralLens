@@ -1,6 +1,7 @@
 import { Router } from "express";
 import {
   chatWithDocuments,
+  chatWithDocumentsStream,
   deleteDocument,
   getParsedDocument,
   listDocuments,
@@ -18,6 +19,7 @@ router.use(authenticateToken);
 router.post("/upload", uploadMiddleware.any(), uploadDocuments);
 router.post("/search", searchDocuments);
 router.post("/chat", chatWithDocuments);
+router.post("/chat/stream", chatWithDocumentsStream);
 router.get("/", listDocuments);
 router.get("/:id/parsed", getParsedDocument);
 router.delete("/:id", deleteDocument);
