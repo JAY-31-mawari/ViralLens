@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useState } from "react";
-import { LogOut, X, User as UserIcon, FileText, Mail } from "lucide-react";
+import { LogOut, X, User as UserIcon, FileText, Mail, Loader2 } from "lucide-react";
 import type { User } from "@/types";
 
 interface ProfileModalProps {
@@ -22,6 +22,7 @@ export function ProfileModal({
   onLogout,
 }: ProfileModalProps) {
   const [name, setName] = useState(user.name);
+  const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
 
   const initials = user.name
@@ -33,10 +34,15 @@ export function ProfileModal({
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!name.trim()) return;
-    await onUpdateName(name.trim());
-    setSaved(true);
-    setTimeout(() => setSaved(false), 1800);
+    if (saving || !name.trim()) return;
+    setSaving(true);
+    try {
+      await onUpdateName(name.trim());
+      setSaved(true);
+      setTimeout(() => setSaved(false), 1800);
+    } finally {
+      setSaving(false);
+    }
   };
 
   return (
@@ -113,15 +119,18 @@ export function ProfileModal({
                 <input
                   id="profile-name"
                   type="text"
+                  disabled={saving}
                   value={name}
                   onChange={(e) => setName(e.target.value)}
-                  className="flex-1 rounded-lg border border-[#e5e7eb] bg-white px-3 py-1.5 text-sm text-[#37352f] focus:outline-none focus:border-[#9ca3af]"
+                  className="flex-1 rounded-lg border border-[#e5e7eb] bg-white px-3 py-1.5 text-sm text-[#37352f] focus:outline-none focus:border-[#9ca3af] disabled:opacity-60"
                 />
                 <button
                   type="submit"
-                  className="rounded-lg border border-[#e5e7eb] bg-white px-3 py-1.5 text-xs font-medium text-[#37352f] hover:bg-[#f3f3f1] cursor-pointer"
+                  disabled={saving || !name.trim()}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-[#e5e7eb] bg-white px-3 py-1.5 text-xs font-medium text-[#37352f] hover:bg-[#f3f3f1] disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer"
                 >
-                  {saved ? "Saved" : "Save"}
+                  {saving && <Loader2 className="h-3 w-3 animate-spin" />}
+                  {saving ? "Saving..." : saved ? "Saved" : "Save"}
                 </button>
               </div>
             </div>

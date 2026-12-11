@@ -3,7 +3,7 @@
 import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { Eye, EyeOff, FileText, ArrowRight } from "lucide-react";
+import { Eye, EyeOff, FileText, ArrowRight, Loader2 } from "lucide-react";
 import { useAuth } from "@/context/AuthContext";
 
 export default function LoginPage() {
@@ -24,6 +24,7 @@ export default function LoginPage() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitting) return;
     setError("");
     setSubmitting(true);
 
@@ -56,7 +57,7 @@ export default function LoginPage() {
         </Link>
         <Link
           href="/signup"
-          className="text-xs font-medium text-[#787774] hover:text-[#37352f] transition-colors"
+          className="inline-flex items-center rounded-lg border border-[#d4d4d0] bg-[#f3f3f1] px-3 py-1.5 text-xs font-medium text-[#37352f] hover:bg-[#e7e7e4] transition-colors"
         >
           Create account
         </Link>
@@ -99,8 +100,9 @@ export default function LoginPage() {
               required
               value={email}
               onChange={(e) => setEmail(e.target.value)}
+              disabled={submitting}
               placeholder="name@company.com"
-              className="w-full rounded-lg border border-[#e5e7eb] bg-white px-3 py-2 text-sm text-[#37352f] placeholder:text-[#a8a7a3] focus:outline-none focus:border-[#9ca3af] focus:ring-2 focus:ring-[#37352f]/5 transition"
+              className="w-full rounded-lg border border-[#e5e7eb] bg-white px-3 py-2 text-sm text-[#37352f] placeholder:text-[#a8a7a3] focus:outline-none focus:border-[#9ca3af] focus:ring-2 focus:ring-[#37352f]/5 disabled:opacity-60 transition"
             />
           </div>
 
@@ -119,8 +121,9 @@ export default function LoginPage() {
                 required
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
+                disabled={submitting}
                 placeholder="Enter your password"
-                className="w-full rounded-lg border border-[#e5e7eb] bg-white px-3 py-2 pr-9 text-sm text-[#37352f] placeholder:text-[#a8a7a3] focus:outline-none focus:border-[#9ca3af] focus:ring-2 focus:ring-[#37352f]/5 transition"
+                className="w-full rounded-lg border border-[#e5e7eb] bg-white px-3 py-2 pr-9 text-sm text-[#37352f] placeholder:text-[#a8a7a3] focus:outline-none focus:border-[#9ca3af] focus:ring-2 focus:ring-[#37352f]/5 disabled:opacity-60 transition"
               />
               <button
                 type="button"
@@ -140,22 +143,31 @@ export default function LoginPage() {
           <button
             type="submit"
             disabled={submitting}
-            className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#37352f] px-4 py-2 text-sm font-medium text-white hover:bg-[#2a2924] disabled:opacity-60 transition-colors cursor-pointer"
+            className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#37352f] px-4 py-2 text-sm font-medium text-white hover:bg-[#2a2924] disabled:opacity-60 disabled:cursor-not-allowed transition-colors cursor-pointer"
           >
-            {submitting ? "Logging in..." : "Log in"}
-            <ArrowRight className="h-3.5 w-3.5" strokeWidth={2} />
+            {submitting ? (
+              <>
+                <Loader2 className="h-4 w-4 animate-spin" strokeWidth={2} />
+                Logging in...
+              </>
+            ) : (
+              <>
+                Log in
+                <ArrowRight className="h-3.5 w-3.5" strokeWidth={2} />
+              </>
+            )}
           </button>
         </form>
 
-        <p className="mt-5 text-center text-xs text-[#787774]">
-          Don&apos;t have an account?{" "}
+        <div className="mt-5 flex items-center justify-center gap-2 text-xs text-[#787774]">
+          <span>Don&apos;t have an account?</span>
           <Link
             href="/signup"
-            className="font-medium text-[#37352f] underline underline-offset-4 hover:text-black"
+            className="inline-flex items-center rounded-md border border-[#d4d4d0] bg-[#f3f3f1] px-2.5 py-1 font-medium text-[#37352f] hover:bg-[#e7e7e4] transition-colors"
           >
-            Sign up
+            Create account
           </Link>
-        </p>
+        </div>
       </main>
 
       <footer className="max-w-5xl w-full mx-auto text-center text-[11px] text-[#a8a7a3]">

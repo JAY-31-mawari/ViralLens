@@ -367,7 +367,7 @@ export async function ragChatStreamWithDocuments(
     return;
   }
 
-  callbacks.onStatus?.("Searching & reranking your documents...");
+  callbacks.onStatus?.("Searching your documents...");
 
   const search = await hybridSearchAndRerank({
     ...params,

@@ -68,7 +68,7 @@ export function ChatWorkspace({
   const [documents, setDocuments] = useState<DocumentItem[]>([]);
   const [docsLoading, setDocsLoading] = useState<boolean>(true);
   const [messages, setMessages] = useState<ChatMessage[]>(() =>
-    getUserMessages(user.id)
+    getUserMessages(user.id),
   );
   const [activeView, setActiveView] = useState<"chat" | "documents">("chat");
   const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -78,9 +78,10 @@ export function ChatWorkspace({
   const [isDragging, setIsDragging] = useState(false);
   const [isUploading, setIsUploading] = useState(false);
   const [uploadingFiles, setUploadingFiles] = useState<string[]>([]);
+  const [deletingDocIds, setDeletingDocIds] = useState<string[]>([]);
   const [isThinking, setIsThinking] = useState(false);
   const [streamStatus, setStreamStatus] = useState<string>(
-    "Searching & reranking your documents..."
+    "Searching your documents...",
   );
   const [uploadNotice, setUploadNotice] = useState<string | null>(null);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
@@ -100,7 +101,7 @@ export function ChatWorkspace({
       .catch((err) => {
         if (!cancelled) {
           setErrorBanner(
-            err instanceof Error ? err.message : "Failed to load documents"
+            err instanceof Error ? err.message : "Failed to load documents",
           );
         }
       })
@@ -143,12 +144,12 @@ export function ChatWorkspace({
       setUploadNotice(
         `Uploaded & indexed ${uploaded.length} ${
           uploaded.length === 1 ? "document" : "documents"
-        }`
+        }`,
       );
       setTimeout(() => setUploadNotice(null), 2600);
     } catch (err) {
       setErrorBanner(
-        err instanceof Error ? err.message : "Failed to upload document"
+        err instanceof Error ? err.message : "Failed to upload document",
       );
     } finally {
       setIsUploading(false);
@@ -165,7 +166,9 @@ export function ChatWorkspace({
   };
 
   const handleDeleteDoc = async (docId: string) => {
+    if (deletingDocIds.includes(docId)) return;
     setErrorBanner(null);
+    setDeletingDocIds((prev) => [...prev, docId]);
     try {
       await apiDeleteDocument(docId);
       // Refresh list from backend so if an earlier version was promoted, state stays accurate
@@ -175,6 +178,8 @@ export function ChatWorkspace({
       setErrorBanner(
         err instanceof Error ? err.message : "Failed to delete document"
       );
+    } finally {
+      setDeletingDocIds((prev) => prev.filter((id) => id !== docId));
     }
   };
 
@@ -209,11 +214,9 @@ export function ChatWorkspace({
     setIsThinking(true);
     setStreamStatus("Searching your documents...");
 
-    const updateAssistant = (
-      updater: (msg: ChatMessage) => ChatMessage
-    ) => {
+    const updateAssistant = (updater: (msg: ChatMessage) => ChatMessage) => {
       liveMessages = liveMessages.map((m) =>
-        m.id === assistantId ? updater(m) : m
+        m.id === assistantId ? updater(m) : m,
       );
       setMessages(liveMessages);
     };
@@ -227,7 +230,7 @@ export function ChatWorkspace({
           },
           onSources: (sources) => {
             const uniqueDocs = Array.from(
-              new Set(sources.map((s) => s.documentName))
+              new Set(sources.map((s) => s.documentName)),
             );
             updateAssistant((m) => ({
               ...m,
@@ -242,7 +245,7 @@ export function ChatWorkspace({
             }));
           },
         },
-        5
+        5,
       );
 
       saveUserMessages(user.id, liveMessages);
@@ -252,8 +255,7 @@ export function ChatWorkspace({
       setErrorBanner(message);
       updateAssistant((m) => ({
         ...m,
-        content:
-          m.content || `Unable to process your request: ${message}`,
+        content: m.content || `Unable to process your request: ${message}`,
       }));
       saveUserMessages(user.id, liveMessages);
     } finally {
@@ -301,7 +303,10 @@ export function ChatWorkspace({
       {isDragging && (
         <div className="fixed inset-0 z-50 bg-white/85 backdrop-blur-[1px] flex items-center justify-center p-6 pointer-events-none">
           <div className="rounded-xl border-2 border-dashed border-[#9ca3af] bg-[#fbfbfa] px-10 py-8 text-center">
-            <Upload className="h-7 w-7 mx-auto text-[#37352f] mb-2" strokeWidth={1.75} />
+            <Upload
+              className="h-7 w-7 mx-auto text-[#37352f] mb-2"
+              strokeWidth={1.75}
+            />
             <p className="text-sm font-medium text-[#37352f]">
               Drop documents to upload
             </p>
@@ -319,6 +324,7 @@ export function ChatWorkspace({
         activeView={activeView}
         isOpen={sidebarOpen}
         isUploading={isUploading}
+        deletingDocIds={deletingDocIds}
         onClose={() => setSidebarOpen(false)}
         onSelectView={setActiveView}
         onDeleteDoc={handleDeleteDoc}
@@ -349,10 +355,10 @@ export function ChatWorkspace({
                 {docsLoading
                   ? "Loading documents..."
                   : documents.length === 0
-                  ? "No documents uploaded"
-                  : `${documents.length} ${
-                      documents.length === 1 ? "document" : "documents"
-                    } indexed`}
+                    ? "No documents uploaded"
+                    : `${documents.length} ${
+                        documents.length === 1 ? "document" : "documents"
+                      } indexed`}
               </span>
             )}
           </div>
@@ -748,9 +754,15 @@ export function ChatWorkspace({
                         className="inline-flex items-center gap-1.5 rounded-md border border-[#d4d4d0] bg-white px-2.5 py-1 text-xs font-medium text-[#37352f] hover:bg-[#f3f3f1] disabled:opacity-60 disabled:cursor-not-allowed transition-colors cursor-pointer"
                       >
                         {isUploading ? (
-                          <Loader2 className="h-3.5 w-3.5 text-[#5f5e5b] animate-spin" strokeWidth={1.75} />
+                          <Loader2
+                            className="h-3.5 w-3.5 text-[#5f5e5b] animate-spin"
+                            strokeWidth={1.75}
+                          />
                         ) : (
-                          <Paperclip className="h-3.5 w-3.5 text-[#5f5e5b]" strokeWidth={1.75} />
+                          <Paperclip
+                            className="h-3.5 w-3.5 text-[#5f5e5b]"
+                            strokeWidth={1.75}
+                          />
                         )}
                         {isUploading ? "Uploading..." : "Upload"}
                       </button>

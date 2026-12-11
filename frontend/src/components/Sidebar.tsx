@@ -22,6 +22,7 @@ interface SidebarProps {
   activeView: "chat" | "documents";
   isOpen: boolean;
   isUploading: boolean;
+  deletingDocIds: string[];
   onClose: () => void;
   onSelectView: (view: "chat" | "documents") => void;
   onDeleteDoc: (docId: string) => void;
@@ -35,6 +36,7 @@ export function Sidebar({
   activeView,
   isOpen,
   isUploading,
+  deletingDocIds,
   onClose,
   onSelectView,
   onDeleteDoc,
@@ -188,11 +190,20 @@ export function Sidebar({
                     </span>
                     <button
                       type="button"
+                      disabled={deletingDocIds.includes(doc.id)}
                       onClick={() => onDeleteDoc(doc.id)}
                       aria-label={`Remove ${doc.name}`}
-                      className="hidden group-hover:inline-flex p-0.5 rounded text-[#787774] hover:text-red-600 cursor-pointer"
+                      className={`p-0.5 rounded text-[#787774] hover:text-red-600 disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer ${
+                        deletingDocIds.includes(doc.id)
+                          ? "inline-flex"
+                          : "hidden group-hover:inline-flex"
+                      }`}
                     >
-                      <Trash2 className="h-3 w-3" strokeWidth={1.75} />
+                      {deletingDocIds.includes(doc.id) ? (
+                        <Loader2 className="h-3 w-3 animate-spin" strokeWidth={1.75} />
+                      ) : (
+                        <Trash2 className="h-3 w-3" strokeWidth={1.75} />
+                      )}
                     </button>
                   </div>
                 ))
