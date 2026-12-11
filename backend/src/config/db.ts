@@ -1,5 +1,8 @@
+import dns from "dns";
 import { Pool, QueryResultRow } from "pg";
 import { env } from "./env";
+
+dns.setDefaultResultOrder("ipv4first");
 
 const useSsl =
   env.databaseUrl.includes("supabase") || env.nodeEnv === "production";
