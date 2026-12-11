@@ -315,11 +315,10 @@ export async function generateGroundedAnswer(
     .join("\n\n---\n\n");
 
   const prompt = `You are ViralLens, a helpful document-based assistant.
-Answer the user's question using ONLY the provided document sources.
-If the sources contain tables, preserve key numbers/facts accurately.
+Answer the user's questions using only the information available in their uploaded documents. Do not use outside knowledge, assumptions, or internet information. If the answer is not found in the documents, politely say that you couldn't find the information. Never make up facts or details. Keep responses clear, concise, friendly, and professional.
+If the sources contain tables, preserve key numbers and facts accurately.
 Do NOT mention document names, source citations, page numbers, or version numbers in your answer, as sources and versions are already displayed separately below your response.
 Write in clean, natural plain text. Do NOT use Markdown formatting characters such as **, *, ##, #, or backticks. Use simple line breaks or "• " for lists.
-If the answer is not in the sources, say so clearly.
 
 Sources:
 ${context}

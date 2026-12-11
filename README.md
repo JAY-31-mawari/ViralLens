@@ -84,6 +84,7 @@ ViralLens/
 ## Local Setup
 
 ### 1. Backend Setup
+
 ```bash
 cd backend
 pnpm install
@@ -91,23 +92,28 @@ cp .env.example .env
 ```
 
 Configure `backend/.env`:
+
 - `DATABASE_URL`: Supabase PostgreSQL connection string
 - `JWT_SECRET`: Long random secret key
 - `GOOGLE_LLM_KEY`: One or more comma-separated Google AI Studio API keys
 - `CORS_ORIGIN`: `http://localhost:3000`
 
 Initialize the database schema (`users`, `documents`, `document_chunks` + `pgvector`):
+
 ```bash
 pnpm run db:setup
 ```
 
 Start the backend server:
+
 ```bash
 pnpm run dev
 ```
+
 The API runs on `http://localhost:5000`. Verify with `GET http://localhost:5000/api/health`.
 
 ### 2. Frontend Setup
+
 ```bash
 cd frontend
 pnpm install
@@ -115,14 +121,17 @@ cp .env.example .env.local
 ```
 
 Ensure `frontend/.env.local` has:
+
 ```env
 NEXT_PUBLIC_API_URL=http://localhost:5000
 ```
 
 Start the frontend server:
+
 ```bash
 pnpm run dev
 ```
+
 Open `http://localhost:3000` in your browser.
 
 ---
@@ -130,16 +139,19 @@ Open `http://localhost:3000` in your browser.
 ## API Endpoints
 
 ### Health
+
 - `GET /` — Deployment and database connectivity check
 - `GET /api/health` — Health check (`status`, `database`, `uptimeSeconds`, `timestamp`)
 
 ### Authentication
+
 - `POST /api/auth/signup` — Create account (`{ name, email, password }`)
 - `POST /api/auth/login` — Authenticate and receive JWT (`{ email, password }`)
-- `GET /api/auth/me` — Get current user *(Protected)*
-- `PATCH /api/auth/me` — Update display name *(Protected)*
+- `GET /api/auth/me` — Get current user _(Protected)_
+- `PATCH /api/auth/me` — Update display name _(Protected)_
 
-### Documents & RAG *(All Protected)*
+### Documents & RAG _(All Protected)_
+
 - `POST /api/documents/upload` — Upload `.pdf`, `.txt`, or `.md` files (`multipart/form-data`), parse, version, chunk, and embed
 - `GET /api/documents` — List latest version of user's uploaded documents
 - `GET /api/documents/:id/parsed` — Get full parsed pages, tables, headings, and metadata
@@ -151,12 +163,12 @@ Open `http://localhost:3000` in your browser.
 
 ## Deployment Notes
 
-- **Backend (Render)**:
+- **Backend **:
   - Set **Root Directory** to `backend`, **Build Command** to `pnpm install --frozen-lockfile && pnpm run build`, and **Start Command** to `pnpm start`.
   - Use Supabase's **Session pooler** URI (`aws-0-<region>.pooler.supabase.com:5432`) for `DATABASE_URL` (IPv4 compatible).
-  - Set `CORS_ORIGIN` to your deployed Vercel frontend URL.
-- **Frontend (Vercel)**:
-  - Set **Root Directory** to `frontend` and `NEXT_PUBLIC_API_URL` to your deployed Render backend URL.
+  - Set `CORS_ORIGIN` to frontend URL.
+- **Frontend **:
+  - Set **Root Directory** to `frontend` and `NEXT_PUBLIC_API_URL` to backend URL.
 
 ---
 
