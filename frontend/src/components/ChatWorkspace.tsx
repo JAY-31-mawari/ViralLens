@@ -41,6 +41,16 @@ function cleanMarkdownSymbols(text: string): string {
     .replace(/^\s*[-*]\s+/gm, "• ");
 }
 
+function isNoMatchResponse(content: string): boolean {
+  const lower = content.toLowerCase();
+  return (
+    lower.includes("couldn't find") ||
+    lower.includes("could not find") ||
+    lower.includes("not found in") ||
+    lower.includes("have not uploaded any documents")
+  );
+}
+
 function renderTextWithVersionHighlight(text: string): React.ReactNode {
   const cleaned = cleanMarkdownSymbols(text);
   const parts = cleaned.split(/(\b(?:version\s+\d+|v\d+)\b)/gi);
@@ -680,7 +690,9 @@ export function ChatWorkspace({
                               : msg.content}
                           </div>
 
-                          {msg.sources && msg.sources.length > 0 ? (
+                          {!isNoMatchResponse(msg.content) &&
+                          msg.sources &&
+                          msg.sources.length > 0 ? (
                             <div className="mt-3 pt-2.5 border-t border-[#e5e7eb] flex flex-wrap items-center gap-1.5">
                               <span className="text-[11px] text-[#9b9a97]">
                                 Sources:
@@ -700,6 +712,7 @@ export function ChatWorkspace({
                               ))}
                             </div>
                           ) : (
+                            !isNoMatchResponse(msg.content) &&
                             msg.referencedDocs &&
                             msg.referencedDocs.length > 0 && (
                               <div className="mt-3 pt-2.5 border-t border-[#e5e7eb] flex flex-wrap items-center gap-1.5">

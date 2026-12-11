@@ -243,6 +243,14 @@ export async function hybridSearchAndRerank(params: {
   };
 }
 
+function isRelevantMatch(chunk: RerankedChunk): boolean {
+  // Gemini reranker scores are 0..1 (whereas RRF fallback scores are <= ~0.033)
+  if (chunk.rerankReason !== undefined || chunk.rerankScore > 0.1) {
+    return chunk.rerankScore >= 0.35;
+  }
+  return chunk.vectorScore >= 0.48 || chunk.keywordScore >= 1.0;
+}
+
 export async function ragChatWithDocuments(params: {
   userId: string;
   query: string;
@@ -282,22 +290,24 @@ export async function ragChatWithDocuments(params: {
     query: cleanQuery,
   });
 
-  if (search.results.length === 0) {
+  const relevantResults = search.results.filter(isRelevantMatch);
+
+  if (relevantResults.length === 0) {
     return {
       answer:
-        "I couldn't find any relevant information in your uploaded documents for that question. Try rephrasing or uploading a document that covers this topic.",
+        "I couldn't find that information in your uploaded documents. Please try rephrasing or asking about topics covered in your uploaded files.",
       query: search.query,
       sources: [],
-      stats: search.stats,
+      stats: { ...search.stats, returned: 0 },
     };
   }
 
-  const answer = await generateGroundedAnswer(search.query, search.results);
+  const answer = await generateGroundedAnswer(search.query, relevantResults);
 
   return {
     answer,
     query: search.query,
-    sources: search.results.map((r) => ({
+    sources: relevantResults.map((r) => ({
       documentId: r.documentId,
       documentName: r.documentName,
       version: r.version,
@@ -374,7 +384,17 @@ export async function ragChatStreamWithDocuments(
     query: cleanQuery,
   });
 
-  const sources = search.results.map((r) => ({
+  const relevantResults = search.results.filter(isRelevantMatch);
+
+  if (relevantResults.length === 0) {
+    callbacks.onSources([], { ...search.stats, returned: 0 });
+    callbacks.onToken(
+      "I couldn't find that information in your uploaded documents. Please try rephrasing or asking about topics covered in your uploaded files."
+    );
+    return;
+  }
+
+  const sources = relevantResults.map((r) => ({
     documentId: r.documentId,
     documentName: r.documentName,
     version: r.version,
@@ -387,15 +407,8 @@ export async function ragChatStreamWithDocuments(
     snippet: r.content.slice(0, 220),
   }));
 
-  callbacks.onSources(sources, search.stats);
-
-  if (search.results.length === 0) {
-    callbacks.onToken(
-      "I couldn't find any relevant information in your uploaded documents for that question. Try rephrasing or uploading a document that covers this topic."
-    );
-    return;
-  }
+  callbacks.onSources(sources, { ...search.stats, returned: sources.length });
 
   callbacks.onStatus?.("Generating answer...");
-  await streamGroundedAnswer(search.query, search.results, callbacks.onToken);
+  await streamGroundedAnswer(search.query, relevantResults, callbacks.onToken);
 }
