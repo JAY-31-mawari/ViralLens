@@ -1,0 +1,766 @@
+"use client";
+
+import React, { useEffect, useRef, useState } from "react";
+import {
+  ArrowUp,
+  Check,
+  FileText,
+  Loader2,
+  Menu,
+  Paperclip,
+  RotateCcw,
+  Sparkles,
+  Trash2,
+  Upload,
+} from "lucide-react";
+import type { ChatMessage, DocumentItem, User } from "@/types";
+import { getUserMessages, saveUserMessages } from "@/lib/storage";
+import {
+  apiChatWithDocuments,
+  apiDeleteDocument,
+  apiListDocuments,
+  apiUploadDocuments,
+} from "@/lib/api";
+import { formatFileSize } from "@/lib/docChat";
+import { Sidebar } from "./Sidebar";
+import { ProfileModal } from "./ProfileModal";
+
+interface ChatWorkspaceProps {
+  user: User;
+  onLogout: () => void;
+  onUpdateProfileName: (name: string) => Promise<void> | void;
+}
+
+function cleanMarkdownSymbols(text: string): string {
+  return text
+    .replace(/^#{1,6}\s+/gm, "")
+    .replace(/\*\*(.*?)\*\*/g, "$1")
+    .replace(/__(.*?)__/g, "$1")
+    .replace(/(^|\s)\*([^*\n]+)\*(?=\s|[.,!?;:]|$)/g, "$1$2")
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/^\s*[-*]\s+/gm, "• ");
+}
+
+function renderTextWithVersionHighlight(text: string): React.ReactNode {
+  const cleaned = cleanMarkdownSymbols(text);
+  const parts = cleaned.split(/(\b(?:version\s+\d+|v\d+)\b)/gi);
+
+  return parts.map((part, idx) => {
+    if (/^(?:version\s+\d+|v\d+)$/i.test(part)) {
+      return (
+        <span
+          key={idx}
+          className="inline-block rounded border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 text-xs font-medium text-emerald-700 align-baseline"
+        >
+          {part}
+        </span>
+      );
+    }
+    return <React.Fragment key={idx}>{part}</React.Fragment>;
+  });
+}
+
+export function ChatWorkspace({
+  user,
+  onLogout,
+  onUpdateProfileName,
+}: ChatWorkspaceProps) {
+  const [documents, setDocuments] = useState<DocumentItem[]>([]);
+  const [docsLoading, setDocsLoading] = useState<boolean>(true);
+  const [messages, setMessages] = useState<ChatMessage[]>(() =>
+    getUserMessages(user.id)
+  );
+  const [activeView, setActiveView] = useState<"chat" | "documents">("chat");
+  const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [profileOpen, setProfileOpen] = useState(false);
+
+  const [input, setInput] = useState("");
+  const [isDragging, setIsDragging] = useState(false);
+  const [isUploading, setIsUploading] = useState(false);
+  const [uploadingFiles, setUploadingFiles] = useState<string[]>([]);
+  const [isThinking, setIsThinking] = useState(false);
+  const [uploadNotice, setUploadNotice] = useState<string | null>(null);
+  const [errorBanner, setErrorBanner] = useState<string | null>(null);
+
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const messagesEndRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    apiListDocuments()
+      .then((docs) => {
+        if (!cancelled) {
+          setDocuments(docs);
+          setErrorBanner(null);
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setErrorBanner(
+            err instanceof Error ? err.message : "Failed to load documents"
+          );
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setDocsLoading(false);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [user.id]);
+
+  const updateMessages = (next: ChatMessage[]) => {
+    setMessages(next);
+    saveUserMessages(user.id, next);
+  };
+
+  useEffect(() => {
+    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [messages.length, isThinking]);
+
+  const handleFilesSelected = async (files: FileList | null) => {
+    if (!files || files.length === 0 || isUploading) return;
+
+    const fileNames = Array.from(files).map((f) => f.name);
+    setIsUploading(true);
+    setUploadingFiles(fileNames);
+    setErrorBanner(null);
+
+    try {
+      const uploaded = await apiUploadDocuments(files);
+      // Replace older version in state if the same filename was re-uploaded
+      setDocuments((prev) => {
+        const uploadedNames = new Set(uploaded.map((d) => d.name));
+        const remaining = prev.filter((d) => !uploadedNames.has(d.name));
+        return [...uploaded, ...remaining];
+      });
+      setUploadNotice(
+        `Uploaded & indexed ${uploaded.length} ${
+          uploaded.length === 1 ? "document" : "documents"
+        }`
+      );
+      setTimeout(() => setUploadNotice(null), 2600);
+    } catch (err) {
+      setErrorBanner(
+        err instanceof Error ? err.message : "Failed to upload document"
+      );
+    } finally {
+      setIsUploading(false);
+      setUploadingFiles([]);
+      if (fileInputRef.current) {
+        fileInputRef.current.value = "";
+      }
+    }
+  };
+
+  const triggerUpload = () => {
+    if (isUploading) return;
+    fileInputRef.current?.click();
+  };
+
+  const handleDeleteDoc = async (docId: string) => {
+    setErrorBanner(null);
+    try {
+      await apiDeleteDocument(docId);
+      // Refresh list from backend so if an earlier version was promoted, state stays accurate
+      const updated = await apiListDocuments();
+      setDocuments(updated);
+    } catch (err) {
+      setErrorBanner(
+        err instanceof Error ? err.message : "Failed to delete document"
+      );
+    }
+  };
+
+  const handleClearChat = () => {
+    updateMessages([]);
+  };
+
+  const sendMessage = async (textOverride?: string) => {
+    const trimmed = (textOverride ?? input).trim();
+    if (!trimmed || isThinking) return;
+
+    setErrorBanner(null);
+
+    const userMsg: ChatMessage = {
+      id: crypto.randomUUID(),
+      role: "user",
+      content: trimmed,
+      createdAt: new Date().toISOString(),
+    };
+
+    const nextMessages = [...messages, userMsg];
+    updateMessages(nextMessages);
+    setInput("");
+    setIsThinking(true);
+
+    try {
+      const response = await apiChatWithDocuments(trimmed, 5);
+      const uniqueDocs = Array.from(
+        new Set(response.sources.map((s) => s.documentName))
+      );
+
+      const assistantMsg: ChatMessage = {
+        id: crypto.randomUUID(),
+        role: "assistant",
+        content: response.answer,
+        createdAt: new Date().toISOString(),
+        referencedDocs: uniqueDocs,
+        sources: response.sources,
+      };
+
+      updateMessages([...nextMessages, assistantMsg]);
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : "Failed to get response";
+      setErrorBanner(message);
+      const errorMsg: ChatMessage = {
+        id: crypto.randomUUID(),
+        role: "assistant",
+        content: `Unable to process your request: ${message}`,
+        createdAt: new Date().toISOString(),
+      };
+      updateMessages([...nextMessages, errorMsg]);
+    } finally {
+      setIsThinking(false);
+    }
+  };
+
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      sendMessage();
+    }
+  };
+
+  return (
+    <div
+      className="flex h-screen w-full bg-white text-[#37352f] overflow-hidden"
+      onDragOver={(e) => {
+        e.preventDefault();
+        if (!isUploading) setIsDragging(true);
+      }}
+      onDragLeave={(e) => {
+        if (e.currentTarget === e.target) setIsDragging(false);
+      }}
+      onDrop={(e) => {
+        e.preventDefault();
+        setIsDragging(false);
+        if (!isUploading) {
+          handleFilesSelected(e.dataTransfer.files);
+        }
+      }}
+    >
+      {/* Hidden file input */}
+      <input
+        ref={fileInputRef}
+        type="file"
+        multiple
+        disabled={isUploading}
+        accept=".pdf,.txt,.md,.markdown"
+        className="hidden"
+        onChange={(e) => handleFilesSelected(e.target.files)}
+      />
+
+      {/* Drag overlay */}
+      {isDragging && (
+        <div className="fixed inset-0 z-50 bg-white/85 backdrop-blur-[1px] flex items-center justify-center p-6 pointer-events-none">
+          <div className="rounded-xl border-2 border-dashed border-[#9ca3af] bg-[#fbfbfa] px-10 py-8 text-center">
+            <Upload className="h-7 w-7 mx-auto text-[#37352f] mb-2" strokeWidth={1.75} />
+            <p className="text-sm font-medium text-[#37352f]">
+              Drop documents to upload
+            </p>
+            <p className="text-xs text-[#787774] mt-1">
+              Supports PDF, TXT, and Markdown (.md)
+            </p>
+          </div>
+        </div>
+      )}
+
+      {/* Left Sidebar */}
+      <Sidebar
+        user={user}
+        documents={documents}
+        activeView={activeView}
+        isOpen={sidebarOpen}
+        isUploading={isUploading}
+        onClose={() => setSidebarOpen(false)}
+        onSelectView={setActiveView}
+        onDeleteDoc={handleDeleteDoc}
+        onTriggerUpload={triggerUpload}
+        onOpenProfile={() => setProfileOpen(true)}
+      />
+
+      {/* Main Content */}
+      <div className="flex-1 flex flex-col min-w-0 bg-white">
+        {/* Top bar */}
+        <header className="h-12 px-4 border-b border-[#e5e7eb] flex items-center justify-between gap-3 shrink-0">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <button
+              type="button"
+              onClick={() => setSidebarOpen(true)}
+              aria-label="Open sidebar"
+              className="lg:hidden p-1.5 rounded-md text-[#787774] hover:bg-[#efefed] hover:text-[#37352f]"
+            >
+              <Menu className="h-4 w-4" strokeWidth={1.75} />
+            </button>
+
+            <h1 className="text-sm font-medium text-[#37352f] truncate">
+              {activeView === "documents" ? "Documents" : "Document Chatbot"}
+            </h1>
+
+            {activeView === "chat" && (
+              <span className="hidden sm:inline-flex items-center rounded-md border border-[#e5e7eb] bg-[#fbfbfa] px-2 py-0.5 text-[11px] text-[#787774]">
+                {docsLoading
+                  ? "Loading documents..."
+                  : documents.length === 0
+                  ? "No documents uploaded"
+                  : `${documents.length} ${
+                      documents.length === 1 ? "document" : "documents"
+                    } indexed`}
+              </span>
+            )}
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            {uploadNotice && (
+              <span className="hidden sm:inline-flex items-center gap-1 rounded-md border border-[#e5e7eb] bg-[#fbfbfa] px-2.5 py-1 text-xs text-[#37352f]">
+                <Check className="h-3 w-3 text-emerald-600" strokeWidth={2.5} />
+                {uploadNotice}
+              </span>
+            )}
+
+            {activeView === "chat" && messages.length > 0 && (
+              <button
+                type="button"
+                onClick={handleClearChat}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[#e5e7eb] bg-white px-2.5 py-1.5 text-xs font-medium text-[#5f5e5b] hover:bg-[#f3f3f1] hover:text-[#37352f] transition-colors cursor-pointer"
+              >
+                <RotateCcw className="h-3.5 w-3.5" strokeWidth={1.75} />
+                Clear
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={triggerUpload}
+              disabled={isUploading}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-[#37352f] px-3.5 py-1.5 text-xs font-medium text-white shadow-xs hover:bg-[#2a2924] disabled:opacity-60 disabled:cursor-not-allowed transition-colors cursor-pointer"
+            >
+              {isUploading ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" strokeWidth={2} />
+              ) : (
+                <Upload className="h-3.5 w-3.5" strokeWidth={2} />
+              )}
+              {isUploading ? "Uploading..." : "Upload document"}
+            </button>
+          </div>
+        </header>
+
+        {isUploading && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="px-4 py-2.5 bg-[#fbfbfa] border-b border-[#e5e7eb] flex items-center justify-between gap-3"
+          >
+            <div className="flex items-center gap-2.5 min-w-0">
+              <Loader2
+                className="h-4 w-4 text-[#37352f] animate-spin shrink-0"
+                strokeWidth={2}
+              />
+              <div className="min-w-0">
+                <p className="text-xs font-medium text-[#37352f] truncate">
+                  Uploading &amp; indexing{" "}
+                  {uploadingFiles.length === 1
+                    ? uploadingFiles[0]
+                    : `${uploadingFiles.length} documents`}
+                  ...
+                </p>
+                <p className="text-[11px] text-[#787774]">
+                  Parsing text, tables, and generating vector embeddings. Please
+                  wait before starting another upload.
+                </p>
+              </div>
+            </div>
+            <span className="shrink-0 rounded border border-[#e5e7eb] bg-white px-2 py-0.5 text-[11px] font-medium text-[#5f5e5b]">
+              In progress
+            </span>
+          </div>
+        )}
+
+        {errorBanner && (
+          <div className="px-4 py-2 bg-red-50 border-b border-red-200 flex items-center justify-between text-xs text-red-700">
+            <span>{errorBanner}</span>
+            <button
+              type="button"
+              onClick={() => setErrorBanner(null)}
+              className="underline hover:text-red-900 cursor-pointer"
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
+
+        {/* Main View */}
+        {activeView === "documents" ? (
+          <div className="flex-1 overflow-y-auto px-4 sm:px-8 py-8">
+            <div className="max-w-3xl mx-auto">
+              <div className="flex items-center justify-between gap-4 mb-6">
+                <div>
+                  <h2 className="text-lg font-semibold text-[#37352f]">
+                    Uploaded Documents
+                  </h2>
+                  <p className="text-xs text-[#787774] mt-0.5">
+                    Only the latest version of your documents is indexed and
+                    queried by your workspace chatbot.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={triggerUpload}
+                  disabled={isUploading}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-[#37352f] px-3.5 py-2 text-xs font-medium text-white hover:bg-[#2a2924] disabled:opacity-60 transition-colors cursor-pointer"
+                >
+                  <Upload className="h-3.5 w-3.5" strokeWidth={2} />
+                  {isUploading ? "Uploading..." : "Upload document"}
+                </button>
+              </div>
+
+              {docsLoading ? (
+                <div className="py-12 text-center text-xs text-[#787774]">
+                  Loading documents...
+                </div>
+              ) : documents.length === 0 ? (
+                <div className="rounded-xl border border-dashed border-[#d4d4d0] bg-[#fbfbfa] p-10 text-center">
+                  <FileText
+                    className="h-8 w-8 mx-auto text-[#9b9a97] mb-3"
+                    strokeWidth={1.5}
+                  />
+                  <p className="text-sm font-medium text-[#37352f]">
+                    No documents uploaded yet
+                  </p>
+                  <p className="text-xs text-[#787774] mt-1 mb-4">
+                    Upload a PDF, TXT, or Markdown (.md) file to get started.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={triggerUpload}
+                    disabled={isUploading}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-[#d4d4d0] bg-white px-3.5 py-1.5 text-xs font-medium text-[#37352f] hover:bg-[#f3f3f1] disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer"
+                  >
+                    {isUploading ? (
+                      <Loader2 className="h-3.5 w-3.5 text-[#5f5e5b] animate-spin" />
+                    ) : (
+                      <Upload className="h-3.5 w-3.5 text-[#5f5e5b]" />
+                    )}
+                    {isUploading ? "Uploading..." : "Choose files"}
+                  </button>
+                </div>
+              ) : (
+                <div className="rounded-xl border border-[#e5e7eb] divide-y divide-[#e5e7eb] bg-white overflow-hidden">
+                  {documents.map((doc) => {
+                    const meta = doc.parsed?.metadata;
+                    return (
+                      <div
+                        key={doc.id}
+                        className="flex items-start justify-between gap-4 p-4 hover:bg-[#fbfbfa] transition-colors"
+                      >
+                        <div className="flex items-start gap-3 min-w-0">
+                          <span className="mt-0.5 h-7 w-7 rounded-md border border-[#e5e7eb] bg-[#fbfbfa] flex items-center justify-center shrink-0">
+                            <FileText
+                              className="h-3.5 w-3.5 text-[#5f5e5b]"
+                              strokeWidth={1.75}
+                            />
+                          </span>
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <p className="text-sm font-medium text-[#37352f] truncate">
+                                {doc.name}
+                              </p>
+                              {doc.version && (
+                                <span className="rounded border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700">
+                                  v{doc.version}
+                                </span>
+                              )}
+                              {meta?.hasTables && (
+                                <span className="rounded border border-[#e5e7eb] bg-white px-1.5 py-0.5 text-[10px] text-[#787774]">
+                                  Tables
+                                </span>
+                              )}
+                              {meta?.isScanned && (
+                                <span className="rounded border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[10px] text-amber-700">
+                                  Scanned PDF
+                                </span>
+                              )}
+                            </div>
+                            <p className="text-[11px] text-[#787774] mt-0.5">
+                              {formatFileSize(doc.size)}
+                              {meta?.pageCount
+                                ? ` · ${meta.pageCount} ${
+                                    meta.pageCount === 1 ? "page" : "pages"
+                                  }`
+                                : ""}
+                              {" · "}Uploaded{" "}
+                              {new Date(doc.createdAt).toLocaleDateString()}
+                            </p>
+                            {meta && meta.headings.length > 0 && (
+                              <div className="mt-1.5 flex flex-wrap gap-1">
+                                {meta.headings.slice(0, 4).map((h) => (
+                                  <span
+                                    key={h}
+                                    className="rounded bg-[#efefed] px-1.5 py-0.5 text-[10px] text-[#5f5e5b]"
+                                  >
+                                    {h}
+                                  </span>
+                                ))}
+                              </div>
+                            )}
+                            <p className="text-xs text-[#5f5e5b] mt-2 line-clamp-2">
+                              {doc.content}
+                            </p>
+                          </div>
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteDoc(doc.id)}
+                          aria-label={`Delete ${doc.name}`}
+                          className="p-1.5 rounded-md border border-[#e5e7eb] bg-white text-[#787774] hover:bg-red-50 hover:text-red-600 hover:border-red-200 transition-colors cursor-pointer shrink-0"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" strokeWidth={1.75} />
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
+        ) : (
+          <>
+            {/* Chat messages */}
+            <div className="flex-1 overflow-y-auto px-4 py-6">
+              <div className="max-w-2xl mx-auto">
+                {messages.length === 0 ? (
+                  <div className="py-16 text-center">
+                    <div className="h-10 w-10 rounded-xl border border-[#e5e7eb] bg-[#fbfbfa] flex items-center justify-center mx-auto mb-4">
+                      <Sparkles
+                        className="h-5 w-5 text-[#37352f]"
+                        strokeWidth={1.5}
+                      />
+                    </div>
+                    <h2 className="text-xl font-semibold tracking-tight text-[#37352f]">
+                      Ask anything about your documents
+                    </h2>
+                    <p className="mt-1.5 text-sm text-[#787774] max-w-md mx-auto">
+                      {documents.length === 0
+                        ? "Upload PDF, TXT, or Markdown files, then ask questions answered strictly from your workspace documents."
+                        : `Hybrid semantic + keyword search across all ${documents.length} ${
+                            documents.length === 1 ? "document" : "documents"
+                          } in your workspace.`}
+                    </p>
+
+                    {documents.length === 0 ? (
+                      <div className="mt-7 max-w-sm mx-auto">
+                        <button
+                          type="button"
+                          onClick={triggerUpload}
+                          disabled={isUploading}
+                          className="w-full rounded-xl border border-dashed border-[#d4d4d0] bg-[#fbfbfa] px-6 py-6 hover:bg-[#f3f3f1] disabled:opacity-60 disabled:cursor-not-allowed transition-colors cursor-pointer"
+                        >
+                          {isUploading ? (
+                            <Loader2
+                              className="h-5 w-5 mx-auto text-[#37352f] mb-2 animate-spin"
+                              strokeWidth={1.75}
+                            />
+                          ) : (
+                            <Upload
+                              className="h-5 w-5 mx-auto text-[#5f5e5b] mb-2"
+                              strokeWidth={1.75}
+                            />
+                          )}
+                          <span className="block text-xs font-medium text-[#37352f]">
+                            {isUploading
+                              ? "Uploading & indexing document..."
+                              : "Click to upload a document"}
+                          </span>
+                          <span className="block text-[11px] text-[#9b9a97] mt-0.5">
+                            {isUploading
+                              ? "Please wait until this upload finishes"
+                              : "PDF, TXT, or Markdown (.md)"}
+                          </span>
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="mt-7 flex flex-wrap items-center justify-center gap-2">
+                        {[
+                          "Summarize my uploaded documents",
+                          "What are the key points?",
+                          "List important numbers or tables",
+                        ].map((prompt) => (
+                          <button
+                            key={prompt}
+                            type="button"
+                            onClick={() => sendMessage(prompt)}
+                            className="rounded-lg border border-[#e5e7eb] bg-white px-3 py-1.5 text-xs font-medium text-[#37352f] hover:bg-[#fbfbfa] transition-colors cursor-pointer"
+                          >
+                            {prompt}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <div className="space-y-5">
+                    {messages.map((msg) => (
+                      <div
+                        key={msg.id}
+                        className={`flex ${
+                          msg.role === "user" ? "justify-end" : "justify-start"
+                        }`}
+                      >
+                        <div
+                          className={`max-w-[85%] rounded-xl px-4 py-3 text-sm leading-relaxed ${
+                            msg.role === "user"
+                              ? "border border-[#e5e7eb] bg-[#fbfbfa] text-[#37352f]"
+                              : "border border-[#e5e7eb] bg-white text-[#37352f]"
+                          }`}
+                        >
+                          <div className="whitespace-pre-wrap">
+                            {msg.role === "assistant"
+                              ? renderTextWithVersionHighlight(msg.content)
+                              : msg.content}
+                          </div>
+
+                          {msg.sources && msg.sources.length > 0 ? (
+                            <div className="mt-3 pt-2.5 border-t border-[#e5e7eb] flex flex-wrap items-center gap-1.5">
+                              <span className="text-[11px] text-[#9b9a97]">
+                                Sources:
+                              </span>
+                              {msg.sources.map((src, idx) => (
+                                <span
+                                  key={`${src.documentId}-${src.pageNumber}-${idx}`}
+                                  className="inline-flex items-center gap-1.5 rounded border border-[#e5e7eb] bg-[#fbfbfa] px-1.5 py-0.5 text-[11px] text-[#5f5e5b]"
+                                >
+                                  <FileText className="h-2.5 w-2.5" />
+                                  <span>{src.documentName}</span>
+                                  <span className="rounded border border-emerald-200 bg-emerald-50 px-1 py-0 text-[10px] font-medium text-emerald-700">
+                                    v{src.version}
+                                  </span>
+                                  <span>p.{src.pageNumber}</span>
+                                </span>
+                              ))}
+                            </div>
+                          ) : (
+                            msg.referencedDocs &&
+                            msg.referencedDocs.length > 0 && (
+                              <div className="mt-3 pt-2.5 border-t border-[#e5e7eb] flex flex-wrap items-center gap-1.5">
+                                <span className="text-[11px] text-[#9b9a97]">
+                                  Sources:
+                                </span>
+                                {msg.referencedDocs.map((docName) => (
+                                  <span
+                                    key={docName}
+                                    className="inline-flex items-center gap-1 rounded border border-[#e5e7eb] bg-[#fbfbfa] px-1.5 py-0.5 text-[11px] text-[#5f5e5b]"
+                                  >
+                                    <FileText className="h-2.5 w-2.5" />
+                                    {docName}
+                                  </span>
+                                ))}
+                              </div>
+                            )
+                          )}
+                        </div>
+                      </div>
+                    ))}
+
+                    {isThinking && (
+                      <div className="flex justify-start">
+                        <div className="rounded-xl border border-[#e5e7eb] bg-white px-4 py-3 text-xs text-[#787774]">
+                          Searching &amp; reranking your documents...
+                        </div>
+                      </div>
+                    )}
+                    <div ref={messagesEndRef} />
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* Chat Composer */}
+            <div className="px-4 pb-5 pt-2 bg-white">
+              <div className="max-w-2xl mx-auto">
+                <div className="rounded-xl border border-[#e5e7eb] bg-white shadow-[0_1px_2px_rgba(0,0,0,0.03)] focus-within:border-[#9ca3af] transition-colors">
+                  <textarea
+                    rows={2}
+                    value={input}
+                    onChange={(e) => setInput(e.target.value)}
+                    onKeyDown={handleKeyDown}
+                    placeholder={
+                      documents.length === 0
+                        ? "Upload a document first, then ask a question..."
+                        : "Ask a question across all your uploaded documents..."
+                    }
+                    className="w-full resize-none bg-transparent px-3.5 pt-3 pb-1 text-sm text-[#37352f] placeholder:text-[#a8a7a3] focus:outline-none"
+                  />
+                  <div className="flex items-center justify-between px-3 pb-2.5 pt-1">
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={triggerUpload}
+                        disabled={isUploading}
+                        title="Upload document"
+                        className="inline-flex items-center gap-1.5 rounded-md border border-[#d4d4d0] bg-white px-2.5 py-1 text-xs font-medium text-[#37352f] hover:bg-[#f3f3f1] disabled:opacity-60 disabled:cursor-not-allowed transition-colors cursor-pointer"
+                      >
+                        {isUploading ? (
+                          <Loader2 className="h-3.5 w-3.5 text-[#5f5e5b] animate-spin" strokeWidth={1.75} />
+                        ) : (
+                          <Paperclip className="h-3.5 w-3.5 text-[#5f5e5b]" strokeWidth={1.75} />
+                        )}
+                        {isUploading ? "Uploading..." : "Upload"}
+                      </button>
+                      {documents.length > 0 && (
+                        <span className="text-[11px] text-[#9b9a97] hidden sm:inline">
+                          Searching all {documents.length}{" "}
+                          {documents.length === 1 ? "doc" : "docs"}
+                        </span>
+                      )}
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => sendMessage()}
+                      disabled={!input.trim() || isThinking}
+                      aria-label="Send message"
+                      className="inline-flex items-center justify-center h-8 w-8 rounded-lg bg-[#37352f] text-white hover:bg-[#2a2924] disabled:bg-[#e5e7eb] disabled:text-[#787774] transition-colors cursor-pointer"
+                    >
+                      <ArrowUp className="h-4 w-4" strokeWidth={2} />
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </>
+        )}
+      </div>
+
+      {/* Profile Modal */}
+      {profileOpen && (
+        <ProfileModal
+          user={user}
+          documentCount={documents.length}
+          messageCount={messages.length}
+          onClose={() => setProfileOpen(false)}
+          onUpdateName={onUpdateProfileName}
+          onLogout={() => {
+            setProfileOpen(false);
+            onLogout();
+          }}
+        />
+      )}
+    </div>
+  );
+}
