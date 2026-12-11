@@ -25,10 +25,11 @@ export default function HomePage() {
 
   return (
     <ChatWorkspace
+      key={user.id}
       user={user}
       onLogout={() => {
         logout();
-        router.push("/login");
+        router.replace("/login");
       }}
       onUpdateProfileName={updateProfileName}
     />
