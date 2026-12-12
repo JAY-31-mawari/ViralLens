@@ -1,6 +1,5 @@
 # AI Setup & Engineering Notes
 
-
 ## 1. My AI Setup
 
 - **Assistant / Editor**: Antigravity
@@ -38,7 +37,6 @@
    instead of these postgresql search use bm25 model for better keyword based searching
    ```
 
-
 ### B. Bug Fixes & UX Refinements
 
 ```text
@@ -75,7 +73,6 @@
   Return ONLY a JSON array of objects with fields: "index", "score", "reason".
   ```
 
-
 ### D. Evaluation & Testing Prompt
 
 ```text
@@ -94,7 +91,20 @@ When building the hybrid search keyword branch, the AI initially used PostgreSQL
 
 When I ran the 8-question evaluation suite against the indexed `Zendit_Integration_and_Workflow.pdf` (`20` chunks), I checked the retrieval breakdown (`stats.vectorMatches` vs. `stats.keywordMatches`) and noticed **`keywordMatches: 0` on 6 out of 8 queries**—meaning my hybrid search had silently fallen back to pure vector search.
 
-
 ### How I Fixed It
 
 I had it replace `websearch_to_tsquery` with an **Okapi BM25** lexical search service (`backend/src/services/bm25.service.ts`, `k1 = 1.5`, `b = 0.75`) with a `2x` boost on `headings` and `subheadings`. When I re-ran the same 8-question test suite, lexical matches jumped from `0` to **`9–20` matches on all 8/8 queries** and average keyword accuracy improved from **88% to 96%** (with a **100%** target-page hit rate).
+
+## 4. Research on Chunking Strategies to Improve Accuracy
+
+```text
+i had found out that we can improve data fetching accuracy while embeddings the documents with methods like embeddings based chunking or LLM based chunking and they have their tradeoffs like costing more time or tokens for processing which can be heavy on the server, so make a comparison with these methods and suggest the best way to implement these.
+```
+
+### Comparison of Chunking Methods
+
+| Method | How It Works | Accuracy / Quality | Speed & Server Cost | Token / API Cost |
+| ------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------- | |
+| **Structure-Aware + Contextual Chunking** _(Chosen & Implemented)_ | Splits at headings/subheadings, preserves tables, snaps overlap to sentence boundaries, and embeds active heading context | **High** for structured specs, Markdown, and PDFs with tables/headings | Fast (`< 10 ms`, local CPU only) | **0** extra tokens |
+| **Embedding-Based (Semantic) Chunking** | Embeds every sentence (or sliding window) and splits where cosine similarity drops | High for long, unformatted walls of prose without headings | Slow (`1–5s+` per doc, many embedding calls) | **Medium–High** (hits Free Tier RPM quickly) |
+| **LLM-Based (Proposition) Chunking** | Prompts an LLM to rewrite/split text into self-contained facts | Highest for messy/conversational transcripts | Very slow (`5–30s+` per doc, heavy rate-limit risk) | **Very High** (full doc input + output tokens) |
