@@ -12,6 +12,11 @@ import {
   toPgVectorLiteral,
 } from "./ai.service";
 import { bm25Search, Bm25Document } from "./bm25.service";
+import {
+  ensureUserChat,
+  saveChatMessage,
+  StoredChatSource,
+} from "./chatHistory.service";
 import { chunkParsedDocument } from "./chunker.service";
 import type { ParsedDocument } from "./parser.service";
 
@@ -251,15 +256,40 @@ function isRelevantMatch(chunk: RerankedChunk): boolean {
   return chunk.vectorScore >= 0.48 || chunk.keywordScore >= 1.0;
 }
 
+function toStoredSources(chunks: RerankedChunk[]): StoredChatSource[] {
+  return chunks.map((r) => ({
+    documentId: r.documentId,
+    documentName: r.documentName,
+    version: r.version,
+    pageNumber: r.pageNumber,
+    headings: r.headings,
+    subheadings: r.subheadings,
+    rerankScore: r.rerankScore,
+    vectorScore: r.vectorScore,
+    keywordScore: r.keywordScore,
+    snippet: r.content.slice(0, 800),
+  }));
+}
+
 export async function ragChatWithDocuments(params: {
   userId: string;
   query: string;
+  chatId?: string;
   topK?: number;
 }) {
   const cleanQuery = params.query?.trim();
   if (!cleanQuery) {
     throw new AppError("Question is required", 400);
   }
+
+  const chat = await ensureUserChat(params.userId, params.chatId, cleanQuery);
+
+  await saveChatMessage({
+    userId: params.userId,
+    chatId: chat.id,
+    role: "user",
+    content: cleanQuery,
+  });
 
   // Ensure the user only queries their own latest uploaded documents
   const hasDocsRes = await dbQuery<{ has_docs: boolean }>(
@@ -271,9 +301,18 @@ export async function ragChatWithDocuments(params: {
   );
 
   if (!hasDocsRes.rows[0]?.has_docs) {
+    const answer =
+      "You have not uploaded any documents yet. Please upload a PDF, TXT, or Markdown document first so I can answer based on your files.";
+    await saveChatMessage({
+      userId: params.userId,
+      chatId: chat.id,
+      role: "assistant",
+      content: answer,
+      sources: [],
+    });
     return {
-      answer:
-        "You have not uploaded any documents yet. Please upload a PDF, TXT, or Markdown document first so I can answer based on your files.",
+      chatId: chat.id,
+      answer,
       query: cleanQuery,
       sources: [],
       stats: {
@@ -293,9 +332,18 @@ export async function ragChatWithDocuments(params: {
   const relevantResults = search.results.filter(isRelevantMatch);
 
   if (relevantResults.length === 0) {
+    const answer =
+      "I couldn't find that information in your uploaded documents. Please try rephrasing or asking about topics covered in your uploaded files.";
+    await saveChatMessage({
+      userId: params.userId,
+      chatId: chat.id,
+      role: "assistant",
+      content: answer,
+      sources: [],
+    });
     return {
-      answer:
-        "I couldn't find that information in your uploaded documents. Please try rephrasing or asking about topics covered in your uploaded files.",
+      chatId: chat.id,
+      answer,
       query: search.query,
       sources: [],
       stats: { ...search.stats, returned: 0 },
@@ -303,22 +351,21 @@ export async function ragChatWithDocuments(params: {
   }
 
   const answer = await generateGroundedAnswer(search.query, relevantResults);
+  const sources = toStoredSources(relevantResults);
+
+  await saveChatMessage({
+    userId: params.userId,
+    chatId: chat.id,
+    role: "assistant",
+    content: answer,
+    sources,
+  });
 
   return {
+    chatId: chat.id,
     answer,
     query: search.query,
-    sources: relevantResults.map((r) => ({
-      documentId: r.documentId,
-      documentName: r.documentName,
-      version: r.version,
-      pageNumber: r.pageNumber,
-      headings: r.headings,
-      subheadings: r.subheadings,
-      rerankScore: r.rerankScore,
-      vectorScore: r.vectorScore,
-      keywordScore: r.keywordScore,
-      snippet: r.content.slice(0, 220),
-    })),
+    sources,
     stats: search.stats,
   };
 }
@@ -327,23 +374,14 @@ export async function ragChatStreamWithDocuments(
   params: {
     userId: string;
     query: string;
+    chatId?: string;
     topK?: number;
   },
   callbacks: {
+    onChat?: (chat: { id: string; title: string }) => void;
     onStatus?: (message: string) => void;
     onSources: (
-      sources: Array<{
-        documentId: string;
-        documentName: string;
-        version: number;
-        pageNumber: number;
-        headings: string[];
-        subheadings: string[];
-        rerankScore: number;
-        vectorScore: number;
-        keywordScore: number;
-        snippet: string;
-      }>,
+      sources: StoredChatSource[],
       stats: HybridSearchResult["stats"]
     ) => void;
     onToken: (token: string) => void;
@@ -353,6 +391,16 @@ export async function ragChatStreamWithDocuments(
   if (!cleanQuery) {
     throw new AppError("Question is required", 400);
   }
+
+  const chat = await ensureUserChat(params.userId, params.chatId, cleanQuery);
+  callbacks.onChat?.({ id: chat.id, title: chat.title });
+
+  await saveChatMessage({
+    userId: params.userId,
+    chatId: chat.id,
+    role: "user",
+    content: cleanQuery,
+  });
 
   callbacks.onStatus?.("Checking workspace documents...");
 
@@ -365,15 +413,22 @@ export async function ragChatStreamWithDocuments(
   );
 
   if (!hasDocsRes.rows[0]?.has_docs) {
+    const fallback =
+      "You have not uploaded any documents yet. Please upload a PDF, TXT, or Markdown document first so I can answer based on your files.";
     callbacks.onSources([], {
       vectorMatches: 0,
       keywordMatches: 0,
       fusedCandidates: 0,
       returned: 0,
     });
-    callbacks.onToken(
-      "You have not uploaded any documents yet. Please upload a PDF, TXT, or Markdown document first so I can answer based on your files."
-    );
+    callbacks.onToken(fallback);
+    await saveChatMessage({
+      userId: params.userId,
+      chatId: chat.id,
+      role: "assistant",
+      content: fallback,
+      sources: [],
+    });
     return;
   }
 
@@ -387,28 +442,36 @@ export async function ragChatStreamWithDocuments(
   const relevantResults = search.results.filter(isRelevantMatch);
 
   if (relevantResults.length === 0) {
+    const noMatchAnswer =
+      "I couldn't find that information in your uploaded documents. Please try rephrasing or asking about topics covered in your uploaded files.";
     callbacks.onSources([], { ...search.stats, returned: 0 });
-    callbacks.onToken(
-      "I couldn't find that information in your uploaded documents. Please try rephrasing or asking about topics covered in your uploaded files."
-    );
+    callbacks.onToken(noMatchAnswer);
+    await saveChatMessage({
+      userId: params.userId,
+      chatId: chat.id,
+      role: "assistant",
+      content: noMatchAnswer,
+      sources: [],
+    });
     return;
   }
 
-  const sources = relevantResults.map((r) => ({
-    documentId: r.documentId,
-    documentName: r.documentName,
-    version: r.version,
-    pageNumber: r.pageNumber,
-    headings: r.headings,
-    subheadings: r.subheadings,
-    rerankScore: r.rerankScore,
-    vectorScore: r.vectorScore,
-    keywordScore: r.keywordScore,
-    snippet: r.content.slice(0, 220),
-  }));
+  const sources = toStoredSources(relevantResults);
 
   callbacks.onSources(sources, { ...search.stats, returned: sources.length });
 
   callbacks.onStatus?.("Generating answer...");
-  await streamGroundedAnswer(search.query, relevantResults, callbacks.onToken);
+  const fullAnswer = await streamGroundedAnswer(
+    search.query,
+    relevantResults,
+    callbacks.onToken
+  );
+
+  await saveChatMessage({
+    userId: params.userId,
+    chatId: chat.id,
+    role: "assistant",
+    content: fullAnswer,
+    sources,
+  });
 }

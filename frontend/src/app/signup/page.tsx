@@ -82,7 +82,7 @@ export default function SignupPage() {
 
         <form
           onSubmit={handleSubmit}
-          autoComplete="off"
+          autoComplete="on"
           className="rounded-xl border border-[#e5e7eb] bg-white p-6 shadow-[0_1px_2px_rgba(0,0,0,0.03)] space-y-4"
         >
           {error && (
@@ -103,8 +103,9 @@ export default function SignupPage() {
             </label>
             <input
               id="name"
+              name="name"
               type="text"
-              autoComplete="off"
+              autoComplete="name"
               required
               value={name}
               onChange={(e) => setName(e.target.value)}
@@ -122,8 +123,9 @@ export default function SignupPage() {
             </label>
             <input
               id="email"
+              name="email"
               type="email"
-              autoComplete="off"
+              autoComplete="email"
               required
               value={email}
               onChange={(e) => setEmail(e.target.value)}
@@ -142,6 +144,7 @@ export default function SignupPage() {
             <div className="relative">
               <input
                 id="password"
+                name="password"
                 type={showPassword ? "text" : "password"}
                 autoComplete="new-password"
                 required

@@ -16,7 +16,7 @@ async function main() {
     `SELECT table_name
      FROM information_schema.tables
      WHERE table_schema = 'public'
-       AND table_name IN ('users', 'documents', 'document_chunks')
+       AND table_name IN ('users', 'documents', 'document_chunks', 'chats', 'chat_messages')
      ORDER BY table_name`
   );
 

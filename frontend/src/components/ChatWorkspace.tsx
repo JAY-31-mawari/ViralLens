@@ -8,16 +8,25 @@ import {
   Loader2,
   Menu,
   Paperclip,
-  RotateCcw,
+  Plus,
   Sparkles,
   Trash2,
   Upload,
+  X,
 } from "lucide-react";
-import type { ChatMessage, DocumentItem, User } from "@/types";
-import { getUserMessages, saveUserMessages } from "@/lib/storage";
+import type {
+  ChatMessage,
+  ChatSource,
+  ChatSummary,
+  DocumentItem,
+  User,
+} from "@/types";
 import {
   apiChatWithDocumentsStream,
+  apiDeleteChat,
   apiDeleteDocument,
+  apiGetChatMessages,
+  apiListChats,
   apiListDocuments,
   apiUploadDocuments,
 } from "@/lib/api";
@@ -77,9 +86,12 @@ export function ChatWorkspace({
 }: ChatWorkspaceProps) {
   const [documents, setDocuments] = useState<DocumentItem[]>([]);
   const [docsLoading, setDocsLoading] = useState<boolean>(true);
-  const [messages, setMessages] = useState<ChatMessage[]>(() =>
-    getUserMessages(user.id),
-  );
+  const [chats, setChats] = useState<ChatSummary[]>([]);
+  const [activeChatId, setActiveChatId] = useState<string | null>(null);
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [chatLoading, setChatLoading] = useState<boolean>(true);
+  const [deletingChatIds, setDeletingChatIds] = useState<string[]>([]);
+  const [activeSource, setActiveSource] = useState<ChatSource | null>(null);
   const [activeView, setActiveView] = useState<"chat" | "documents">("chat");
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
@@ -101,23 +113,34 @@ export function ChatWorkspace({
 
   useEffect(() => {
     let cancelled = false;
-    apiListDocuments()
-      .then((docs) => {
-        if (!cancelled) {
-          setDocuments(docs);
-          setErrorBanner(null);
+
+    Promise.all([apiListDocuments(), apiListChats()])
+      .then(async ([docs, chatList]) => {
+        if (cancelled) return;
+        setDocuments(docs);
+        setChats(chatList);
+        setErrorBanner(null);
+
+        if (chatList.length > 0) {
+          const firstChatId = chatList[0].id;
+          setActiveChatId(firstChatId);
+          const msgs = await apiGetChatMessages(firstChatId);
+          if (!cancelled) {
+            setMessages(msgs);
+          }
         }
       })
       .catch((err) => {
         if (!cancelled) {
           setErrorBanner(
-            err instanceof Error ? err.message : "Failed to load documents",
+            err instanceof Error ? err.message : "Failed to load workspace data",
           );
         }
       })
       .finally(() => {
         if (!cancelled) {
           setDocsLoading(false);
+          setChatLoading(false);
         }
       });
 
@@ -125,11 +148,6 @@ export function ChatWorkspace({
       cancelled = true;
     };
   }, [user.id]);
-
-  const updateMessages = (next: ChatMessage[]) => {
-    setMessages(next);
-    saveUserMessages(user.id, next);
-  };
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -193,8 +211,65 @@ export function ChatWorkspace({
     }
   };
 
-  const handleClearChat = () => {
-    updateMessages([]);
+  const handleNewChat = () => {
+    if (isThinking) return;
+    setActiveChatId(null);
+    setMessages([]);
+    setActiveSource(null);
+    setActiveView("chat");
+  };
+
+  const handleSelectChat = async (chatId: string) => {
+    if (isThinking || deletingChatIds.includes(chatId)) return;
+    setActiveView("chat");
+    setActiveSource(null);
+    if (chatId === activeChatId) return;
+
+    setActiveChatId(chatId);
+    setChatLoading(true);
+    setErrorBanner(null);
+    try {
+      const msgs = await apiGetChatMessages(chatId);
+      setMessages(msgs);
+    } catch (err) {
+      setErrorBanner(
+        err instanceof Error ? err.message : "Failed to load chat messages",
+      );
+    } finally {
+      setChatLoading(false);
+    }
+  };
+
+  const handleDeleteChat = async (chatId: string) => {
+    if (deletingChatIds.includes(chatId) || isThinking) return;
+    setErrorBanner(null);
+    setDeletingChatIds((prev) => [...prev, chatId]);
+    try {
+      await apiDeleteChat(chatId);
+      const remaining = chats.filter((c) => c.id !== chatId);
+      setChats(remaining);
+
+      if (activeChatId === chatId) {
+        setActiveSource(null);
+        if (remaining.length > 0) {
+          const nextId = remaining[0].id;
+          setActiveChatId(nextId);
+          setChatLoading(true);
+          const msgs = await apiGetChatMessages(nextId);
+          setMessages(msgs);
+          setChatLoading(false);
+        } else {
+          setActiveChatId(null);
+          setMessages([]);
+        }
+      }
+    } catch (err) {
+      setErrorBanner(
+        err instanceof Error ? err.message : "Failed to delete chat",
+      );
+    } finally {
+      setDeletingChatIds((prev) => prev.filter((id) => id !== chatId));
+    }
   };
 
   const sendMessage = async (textOverride?: string) => {
@@ -235,6 +310,22 @@ export function ChatWorkspace({
       await apiChatWithDocumentsStream(
         trimmed,
         {
+          onChat: (createdChat) => {
+            setActiveChatId(createdChat.id);
+            setChats((prev) => {
+              const without = prev.filter((c) => c.id !== createdChat.id);
+              const now = new Date().toISOString();
+              return [
+                {
+                  id: createdChat.id,
+                  title: createdChat.title,
+                  createdAt: now,
+                  updatedAt: now,
+                },
+                ...without,
+              ];
+            });
+          },
           onStatus: (statusMsg) => {
             setStreamStatus(statusMsg);
           },
@@ -255,10 +346,8 @@ export function ChatWorkspace({
             }));
           },
         },
-        5,
+        { chatId: activeChatId ?? undefined, topK: 5 },
       );
-
-      saveUserMessages(user.id, liveMessages);
     } catch (err) {
       const message =
         err instanceof Error ? err.message : "Failed to get response";
@@ -267,7 +356,6 @@ export function ChatWorkspace({
         ...m,
         content: m.content || `Unable to process your request: ${message}`,
       }));
-      saveUserMessages(user.id, liveMessages);
     } finally {
       setIsThinking(false);
     }
@@ -331,12 +419,19 @@ export function ChatWorkspace({
       <Sidebar
         user={user}
         documents={documents}
+        chats={chats}
+        activeChatId={activeChatId}
         activeView={activeView}
         isOpen={sidebarOpen}
         isUploading={isUploading}
+        isThinking={isThinking}
         deletingDocIds={deletingDocIds}
+        deletingChatIds={deletingChatIds}
         onClose={() => setSidebarOpen(false)}
         onSelectView={setActiveView}
+        onNewChat={handleNewChat}
+        onSelectChat={handleSelectChat}
+        onDeleteChat={handleDeleteChat}
         onDeleteDoc={handleDeleteDoc}
         onTriggerUpload={triggerUpload}
         onOpenProfile={() => setProfileOpen(true)}
@@ -384,11 +479,12 @@ export function ChatWorkspace({
             {activeView === "chat" && messages.length > 0 && (
               <button
                 type="button"
-                onClick={handleClearChat}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-[#e5e7eb] bg-white px-2.5 py-1.5 text-xs font-medium text-[#5f5e5b] hover:bg-[#f3f3f1] hover:text-[#37352f] transition-colors cursor-pointer"
+                disabled={isThinking}
+                onClick={handleNewChat}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[#e5e7eb] bg-white px-2.5 py-1.5 text-xs font-medium text-[#37352f] hover:bg-[#f3f3f1] disabled:opacity-50 disabled:cursor-not-allowed transition-colors cursor-pointer"
               >
-                <RotateCcw className="h-3.5 w-3.5" strokeWidth={1.75} />
-                Clear
+                <Plus className="h-3.5 w-3.5" strokeWidth={2} />
+                New chat
               </button>
             )}
 
@@ -592,7 +688,12 @@ export function ChatWorkspace({
             {/* Chat messages */}
             <div className="flex-1 overflow-y-auto px-4 py-6">
               <div className="max-w-2xl mx-auto">
-                {messages.length === 0 ? (
+                {chatLoading ? (
+                  <div className="py-16 flex items-center justify-center gap-2 text-xs text-[#787774]">
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                    Loading chat history...
+                  </div>
+                ) : messages.length === 0 ? (
                   <div className="py-16 text-center">
                     <div className="h-10 w-10 rounded-xl border border-[#e5e7eb] bg-[#fbfbfa] flex items-center justify-center mx-auto mb-4">
                       <Sparkles
@@ -698,9 +799,12 @@ export function ChatWorkspace({
                                 Sources:
                               </span>
                               {msg.sources.map((src, idx) => (
-                                <span
+                                <button
+                                  type="button"
                                   key={`${src.documentId}-${src.pageNumber}-${idx}`}
-                                  className="inline-flex items-center gap-1.5 rounded border border-[#e5e7eb] bg-[#fbfbfa] px-1.5 py-0.5 text-[11px] text-[#5f5e5b]"
+                                  onClick={() => setActiveSource(src)}
+                                  title="Click to inspect source snippet"
+                                  className="inline-flex items-center gap-1.5 rounded border border-[#e5e7eb] bg-[#fbfbfa] px-1.5 py-0.5 text-[11px] text-[#5f5e5b] hover:bg-[#efefed] hover:border-[#d4d4d0] hover:text-[#37352f] transition-colors cursor-pointer"
                                 >
                                   <FileText className="h-2.5 w-2.5" />
                                   <span>{src.documentName}</span>
@@ -708,7 +812,7 @@ export function ChatWorkspace({
                                     v{src.version}
                                   </span>
                                   <span>p.{src.pageNumber}</span>
-                                </span>
+                                </button>
                               ))}
                             </div>
                           ) : (
@@ -803,6 +907,115 @@ export function ChatWorkspace({
           </>
         )}
       </div>
+
+      {/* Source Snippet Preview Drawer */}
+      {activeSource && (
+        <div
+          className="fixed inset-0 z-50 flex justify-end bg-black/20"
+          onClick={() => setActiveSource(null)}
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="source-drawer-title"
+        >
+          <div
+            className="w-full max-w-md h-full bg-white border-l border-[#e5e7eb] shadow-xl flex flex-col"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="h-12 px-4 border-b border-[#e5e7eb] flex items-center justify-between shrink-0">
+              <div className="flex items-center gap-2 min-w-0">
+                <FileText className="h-4 w-4 text-[#5f5e5b] shrink-0" />
+                <h2
+                  id="source-drawer-title"
+                  className="text-sm font-semibold text-[#37352f] truncate"
+                >
+                  Source Preview
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setActiveSource(null)}
+                aria-label="Close source preview"
+                className="p-1 rounded-md text-[#787774] hover:bg-[#efefed] hover:text-[#37352f] cursor-pointer"
+              >
+                <X className="h-4 w-4" strokeWidth={1.75} />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-5 space-y-4">
+              <div>
+                <p className="text-sm font-semibold text-[#37352f] break-words">
+                  {activeSource.documentName}
+                </p>
+                <div className="mt-2 flex flex-wrap items-center gap-2">
+                  <span className="rounded border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-medium text-emerald-700">
+                    v{activeSource.version}
+                  </span>
+                  <span className="rounded border border-[#e5e7eb] bg-[#fbfbfa] px-2 py-0.5 text-[11px] text-[#5f5e5b]">
+                    Page {activeSource.pageNumber}
+                  </span>
+                </div>
+              </div>
+
+              {(activeSource.headings.length > 0 ||
+                activeSource.subheadings.length > 0) && (
+                <div className="space-y-1.5">
+                  <p className="text-[11px] font-medium uppercase tracking-wider text-[#9b9a97]">
+                    Section Context
+                  </p>
+                  <div className="flex flex-wrap gap-1.5">
+                    {activeSource.headings.map((h) => (
+                      <span
+                        key={`h-${h}`}
+                        className="rounded bg-[#efefed] px-2 py-0.5 text-[11px] font-medium text-[#37352f]"
+                      >
+                        {h}
+                      </span>
+                    ))}
+                    {activeSource.subheadings.map((sh) => (
+                      <span
+                        key={`sh-${sh}`}
+                        className="rounded border border-[#e5e7eb] bg-[#fbfbfa] px-2 py-0.5 text-[11px] text-[#5f5e5b]"
+                      >
+                        {sh}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              <div className="grid grid-cols-3 gap-2">
+                <div className="rounded-lg border border-[#e5e7eb] bg-[#fbfbfa] p-2.5">
+                  <div className="text-[10px] text-[#787774]">Rerank</div>
+                  <div className="text-xs font-semibold text-[#37352f] tabular-nums mt-0.5">
+                    {activeSource.rerankScore.toFixed(2)}
+                  </div>
+                </div>
+                <div className="rounded-lg border border-[#e5e7eb] bg-[#fbfbfa] p-2.5">
+                  <div className="text-[10px] text-[#787774]">Vector</div>
+                  <div className="text-xs font-semibold text-[#37352f] tabular-nums mt-0.5">
+                    {Math.round(activeSource.vectorScore * 100)}%
+                  </div>
+                </div>
+                <div className="rounded-lg border border-[#e5e7eb] bg-[#fbfbfa] p-2.5">
+                  <div className="text-[10px] text-[#787774]">BM25</div>
+                  <div className="text-xs font-semibold text-[#37352f] tabular-nums mt-0.5">
+                    {activeSource.keywordScore.toFixed(2)}
+                  </div>
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <p className="text-[11px] font-medium uppercase tracking-wider text-[#9b9a97]">
+                  Retrieved Chunk
+                </p>
+                <div className="rounded-xl border border-[#e5e7eb] bg-[#fbfbfa] p-4 text-xs leading-relaxed text-[#37352f] whitespace-pre-wrap">
+                  {activeSource.snippet}
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Profile Modal */}
       {profileOpen && (

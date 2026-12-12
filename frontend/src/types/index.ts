@@ -75,6 +75,13 @@ export interface ChatMessage {
   sources?: ChatSource[];
 }
 
+export interface ChatSummary {
+  id: string;
+  title: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface ChatSession {
   id: string;
   title: string;

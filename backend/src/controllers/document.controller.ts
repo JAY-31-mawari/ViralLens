@@ -1,5 +1,12 @@
 import { NextFunction, Request, Response } from "express";
 import {
+  clearChatMessages,
+  createUserChat,
+  deleteUserChat,
+  listChatMessages,
+  listUserChats,
+} from "../services/chatHistory.service";
+import {
   deleteUserDocument,
   getParsedUserDocument,
   listUserDocuments,
@@ -117,10 +124,15 @@ export async function chatWithDocuments(
     if (!req.user) {
       throw new AppError("Unauthorized", 401);
     }
-    const { query, topK } = req.body as { query?: string; topK?: number };
+    const { query, chatId, topK } = req.body as {
+      query?: string;
+      chatId?: string;
+      topK?: number;
+    };
     const result = await ragChatWithDocuments({
       userId: req.user.userId,
       query: query ?? "",
+      chatId,
       topK,
     });
     res.status(200).json(result);
@@ -139,7 +151,11 @@ export async function chatWithDocumentsStream(
     return;
   }
 
-  const { query, topK } = req.body as { query?: string; topK?: number };
+  const { query, chatId, topK } = req.body as {
+    query?: string;
+    chatId?: string;
+    topK?: number;
+  };
   if (!query?.trim()) {
     next(new AppError("Question is required", 400));
     return;
@@ -161,9 +177,11 @@ export async function chatWithDocumentsStream(
       {
         userId: req.user.userId,
         query,
+        chatId,
         topK,
       },
       {
+        onChat: (chat) => sendEvent("chat", { chat }),
         onStatus: (message) => sendEvent("status", { message }),
         onSources: (sources, stats) => sendEvent("sources", { sources, stats }),
         onToken: (text) => sendEvent("token", { text }),
@@ -176,5 +194,112 @@ export async function chatWithDocumentsStream(
       err instanceof Error ? err.message : "Failed to stream response";
     sendEvent("error", { error: message });
     res.end();
+  }
+}
+
+export async function getChatHistory(
+  req: Request,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
+  try {
+    if (!req.user) {
+      throw new AppError("Unauthorized", 401);
+    }
+    const messages = await listChatMessages(req.user.userId);
+    res.status(200).json({ messages });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function deleteChatHistory(
+  req: Request,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
+  try {
+    if (!req.user) {
+      throw new AppError("Unauthorized", 401);
+    }
+    await clearChatMessages(req.user.userId);
+    res.status(200).json({ message: "Chat history cleared" });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function listChats(
+  req: Request,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
+  try {
+    if (!req.user) {
+      throw new AppError("Unauthorized", 401);
+    }
+    const chats = await listUserChats(req.user.userId);
+    res.status(200).json({ chats });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function createChat(
+  req: Request,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
+  try {
+    if (!req.user) {
+      throw new AppError("Unauthorized", 401);
+    }
+    const { title } = req.body as { title?: string };
+    const chat = await createUserChat(req.user.userId, title);
+    res.status(201).json({ chat });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function getMessagesForChat(
+  req: Request,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
+  try {
+    if (!req.user) {
+      throw new AppError("Unauthorized", 401);
+    }
+    const rawId = req.params.chatId;
+    const chatId = Array.isArray(rawId) ? rawId[0] : rawId;
+    if (!chatId) {
+      throw new AppError("Chat ID is required", 400);
+    }
+    const messages = await listChatMessages(req.user.userId, chatId);
+    res.status(200).json({ messages });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function deleteChat(
+  req: Request,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
+  try {
+    if (!req.user) {
+      throw new AppError("Unauthorized", 401);
+    }
+    const rawId = req.params.chatId;
+    const chatId = Array.isArray(rawId) ? rawId[0] : rawId;
+    if (!chatId) {
+      throw new AppError("Chat ID is required", 400);
+    }
+    await deleteUserChat(req.user.userId, chatId);
+    res.status(200).json({ message: "Chat deleted" });
+  } catch (err) {
+    next(err);
   }
 }

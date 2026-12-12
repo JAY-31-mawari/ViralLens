@@ -1,4 +1,10 @@
-import type { ChatSource, DocumentItem, User } from "@/types";
+import type {
+  ChatMessage,
+  ChatSource,
+  ChatSummary,
+  DocumentItem,
+  User,
+} from "@/types";
 
 const API_BASE_URL =
   process.env.NEXT_PUBLIC_API_URL?.replace(/\/$/, "") ||
@@ -163,11 +169,12 @@ export async function apiChatWithDocuments(
 export async function apiChatWithDocumentsStream(
   query: string,
   handlers: {
+    onChat?: (chat: { id: string; title: string }) => void;
     onStatus?: (message: string) => void;
     onSources?: (sources: ChatSource[]) => void;
     onToken?: (token: string) => void;
   },
-  topK = 5
+  options: { chatId?: string; topK?: number } = {}
 ): Promise<void> {
   const token = getAuthToken();
   const headers = new Headers({ "Content-Type": "application/json" });
@@ -180,7 +187,11 @@ export async function apiChatWithDocumentsStream(
     response = await fetch(`${API_BASE_URL}/api/documents/chat/stream`, {
       method: "POST",
       headers,
-      body: JSON.stringify({ query, topK }),
+      body: JSON.stringify({
+        query,
+        chatId: options.chatId,
+        topK: options.topK ?? 5,
+      }),
     });
   } catch {
     throw new Error(
@@ -216,13 +227,16 @@ export async function apiChatWithDocumentsStream(
     if (dataLines.length === 0) return;
     const rawData = dataLines.join("\n");
     const payload = JSON.parse(rawData) as {
+      chat?: { id: string; title: string };
       message?: string;
       sources?: ChatSource[];
       text?: string;
       error?: string;
     };
 
-    if (eventName === "status" && payload.message) {
+    if (eventName === "chat" && payload.chat) {
+      handlers.onChat?.(payload.chat);
+    } else if (eventName === "status" && payload.message) {
       handlers.onStatus?.(payload.message);
     } else if (eventName === "sources" && payload.sources) {
       handlers.onSources?.(payload.sources);
@@ -251,4 +265,48 @@ export async function apiChatWithDocumentsStream(
   if (buffer.trim()) {
     processEventBlock(buffer);
   }
+}
+
+export async function apiGetChatHistory(): Promise<ChatMessage[]> {
+  const data = await apiRequest<{ messages: ChatMessage[] }>(
+    "/api/documents/chat/history",
+    {
+      method: "GET",
+    }
+  );
+  return data.messages;
+}
+
+export async function apiClearChatHistory(): Promise<void> {
+  await apiRequest<{ message: string }>("/api/documents/chat/history", {
+    method: "DELETE",
+  });
+}
+
+export async function apiListChats(): Promise<ChatSummary[]> {
+  const data = await apiRequest<{ chats: ChatSummary[] }>(
+    "/api/documents/chats",
+    {
+      method: "GET",
+    }
+  );
+  return data.chats;
+}
+
+export async function apiGetChatMessages(
+  chatId: string
+): Promise<ChatMessage[]> {
+  const data = await apiRequest<{ messages: ChatMessage[] }>(
+    `/api/documents/chats/${chatId}/messages`,
+    {
+      method: "GET",
+    }
+  );
+  return data.messages;
+}
+
+export async function apiDeleteChat(chatId: string): Promise<void> {
+  await apiRequest<{ message: string }>(`/api/documents/chats/${chatId}`, {
+    method: "DELETE",
+  });
 }
