@@ -97,10 +97,6 @@ I had it replace `websearch_to_tsquery` with an **Okapi BM25** lexical search se
 
 ## 4. Research on Chunking Strategies to Improve Accuracy
 
-```text
-i had found out that we can improve data fetching accuracy while embeddings the documents with methods like embeddings based chunking or LLM based chunking and they have their tradeoffs like costing more time or tokens for processing which can be heavy on the server, so make a comparison with these methods and suggest the best way to implement these.
-```
-
 ### Comparison of Chunking Methods
 
 | Method | How It Works | Accuracy / Quality | Speed & Server Cost | Token / API Cost |
