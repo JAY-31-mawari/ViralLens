@@ -15,11 +15,15 @@
 ### A. Core Feature Prompts
 
 1. **Frontend Workspace & Auth**:
+
    ```text
    Build a simple, clean frontend for Document-based chat application.Keep the design minimalistic with white backgrounds and grey borders, similiar to Notion.
    Implement a upload button from where users will upload their documents for the chatbot, along with these create a left sidebar with Documents option which will show the uploaded documents and profile option for the user. Also, develop sign and login page and for sign up take user name, email and password.
    TECH STACK - Next.js, TypeScript, Tailwind CSS
+
+   Build a left sidebar with New Chat with switch & delete. Clicking Zendit.pdf v1 p.4 under an answer opens a side panel showing the exact retrieved chunk and headings.Persist conversations in Supabase so chat history syncs across browsers/devices.
    ```
+
 2. **Backend API & Database**:
    ```text
    Inside Backend folder, implement the backend and right now add signup adn login with bcrypt passwords and JWT authentications. Create protected routes and authentication middleware. Create a local upload folder for documents and also implement apis to list, delete them. Make sure to follow a clean modular architecture and for environment variable use .env.example  so create it.

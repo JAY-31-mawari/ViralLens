@@ -35,7 +35,8 @@ flowchart LR
 
 ## Key Features
 
-- **Minimalist Notion-Style Workspace**: White surfaces, crisp `1px` grey borders, Google Gemini-style typography (`Google Sans` / `Plus Jakarta Sans`), left sidebar with **Chatbot**, **Documents**, and **Profile**, upload progress lock to prevent concurrent uploads, and highlighted version badges.
+- **Minimalist Notion-Style Workspace**: White surfaces, crisp `1px` grey borders, Google Gemini-style typography (`Google Sans` / `Plus Jakarta Sans`), left sidebar with **New chat**, **Documents**, **Chats** (switch & delete), and **Profile**, loading locks across async operations, highlighted version badges, and a clickable **Source Preview** drawer for inspecting retrieved chunks and scores.
+- **Persistent Multi-Chat History**: Conversations and messages (with matched sources) are saved in PostgreSQL (`chats` and `chat_messages`) per user, syncing across reloads and devices.
 - **Authentication & Protected Routes**: Email/password signup and login using `bcryptjs` password hashing and JWT bearer tokens (`authenticateToken` middleware).
 - **Document Parsing (`.pdf`, `.txt`, `.md`)**:
   - Extracts normalized text, 1-based page numbers, `headings`, and `subheadings` for vector search.
@@ -54,14 +55,14 @@ flowchart LR
 ViralLens/
 ├── backend/
 │   ├── sql/
-│   │   └── schema.sql            # PostgreSQL + pgvector schema (users, documents, document_chunks)
+│   │   └── schema.sql            # PostgreSQL + pgvector schema (users, documents, document_chunks, chats, chat_messages)
 │   ├── src/
 │   │   ├── config/               # env.ts, db.ts (IPv4-first pg Pool)
 │   │   ├── controllers/          # auth.controller.ts, document.controller.ts
 │   │   ├── middleware/           # auth.middleware.ts, upload.middleware.ts, error.middleware.ts
 │   │   ├── routes/               # auth.routes.ts, document.routes.ts
 │   │   ├── scripts/              # setupDb.ts
-│   │   ├── services/             # ai, auth, bm25, chunker, document, parser, rag
+│   │   ├── services/             # ai, auth, bm25, chatHistory, chunker, document, parser, rag
 │   │   ├── app.ts
 │   │   └── server.ts
 │   ├── uploads/                  # Local document storage (.gitkeep)
@@ -98,7 +99,7 @@ Configure `backend/.env`:
 - `GOOGLE_LLM_KEY`: One or more comma-separated Google AI Studio API keys
 - `CORS_ORIGIN`: `http://localhost:3000`
 
-Initialize the database schema (`users`, `documents`, `document_chunks` + `pgvector`):
+Initialize the database schema (`users`, `documents`, `document_chunks`, `chats`, `chat_messages` + `pgvector`):
 
 ```bash
 pnpm run db:setup
@@ -158,7 +159,13 @@ Open `http://localhost:3000` in your browser.
 - `DELETE /api/documents/:id` — Delete document and remove file from `uploads/`
 - `POST /api/documents/search` — Hybrid (`pgvector` + BM25 + RRF + reranker) chunk search
 - `POST /api/documents/chat` — Grounded RAG chat answer with page/version citations
-- `POST /api/documents/chat/stream` — Server-Sent Events (SSE) streaming RAG chat endpoint (`status`, `sources`, `token`, `done`)
+- `POST /api/documents/chat/stream` — Server-Sent Events (SSE) streaming RAG chat endpoint (`chat`, `status`, `sources`, `token`, `done`)
+- `GET /api/documents/chats` — List saved chats for the authenticated user
+- `POST /api/documents/chats` — Create a new chat
+- `GET /api/documents/chats/:chatId/messages` — Get messages and sources for a specific chat
+- `DELETE /api/documents/chats/:chatId` — Delete a chat and its messages
+- `GET /api/documents/chat/history` — Get all chat messages for the authenticated user
+- `DELETE /api/documents/chat/history` — Clear all chat history for the authenticated user
 
 ---
 
@@ -197,9 +204,9 @@ Tested with an 8-question evaluation suite across an 8-page PDF specification (`
    - **Decision**: Used Gemini (`gemini-3.5-flash-lite`) as a JSON-scoring reranker over the top 12 RRF candidates, falling back to RRF rank order on rate-limit or transient errors.
    - **Trade-off**: Avoids hosting a Python/ONNX cross-encoder service while still boosting precision on multi-page specs. Adds one extra LLM call per query and ~1–2s of latency before streaming begins.
 
-4. **Single Unified Chatbot + Document Versioning (`is_latest`) vs. Multi-Session / Per-Doc Chats**
-   - **Decision**: Built one unified chatbot per user that always queries `is_latest = TRUE` documents, automatically retiring older versions on re-upload of the same filename.
-   - **Trade-off**: Simpler UX and prevents stale-document hallucinations, at the cost of not supporting side-by-side comparisons between `v1` and `v2` in chat.
+4. **Unified Document Scope + Persistent Multi-Chat Threads (`chats` + `is_latest`) vs. Per-Document Chat Tabs**
+   - **Decision**: Users can create, switch, and delete multiple chat threads in the sidebar, while every chat queries all latest (`is_latest = TRUE`) documents in their workspace—retiring older document versions automatically on re-upload.
+   - **Trade-off**: Keeps conversations organized without forcing users to manually re-attach files per chat, at the cost of not supporting side-by-side comparisons between `v1` and `v2` in chat.
 
 5. **SSE Streaming via `POST` (`fetch` + `ReadableStream`) & Comma-Separated API Key Rotation**
    - **Decision**: Streamed status, sources, and tokens over `POST /api/documents/chat/stream` so JWT headers and JSON bodies work without exposing tokens in query strings, and added round-robin + failover rotation across comma-separated `GOOGLE_LLM_KEY` values.
@@ -210,8 +217,7 @@ Tested with an 8-question evaluation suite across an 8-page PDF specification (`
 ## What We Chose Not to Build (and Why)
 
 - **OCR for Scanned PDFs**: Scanned/image-only PDFs are detected (`isScanned: true`) and flagged with a warning rather than silently indexed with garbage or sent through a slow/costly OCR pipeline, keeping upload latency predictable for digital documents.
-- **Separate Object Storage (S3 / Supabase Storage)**: Files are stored in `backend/uploads/` while parsed chunks and embeddings live in PostgreSQL. This keeps setup simple with zero extra cloud bucket credentials, though it assumes a persistent disk for raw file downloads in production.
-- **Server-Side Chat History Table**: Chat messages are persisted per user in browser `localStorage` rather than a `chat_messages` DB table to keep the backend focused on document ingestion, versioning, and RAG retrieval.
+- **Separate Object Storage (S3 / Supabase Storage)**: Files are stored in `backend/uploads/` while parsed chunks, embeddings, and chat history live in PostgreSQL. This keeps setup simple with zero extra cloud bucket credentials, though it assumes a persistent disk for raw file downloads in production.
 - **OAuth / Refresh Token Rotation / Admin Panel**: Implemented stateless JWT + `bcryptjs` email/password auth with protected routes, deferring OAuth providers and multi-role admin controls as out of scope for the core document-chat workflow.
 
 ---
