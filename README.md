@@ -158,6 +158,7 @@ Open `http://localhost:3000` in your browser.
 - `DELETE /api/documents/:id` — Delete document and remove file from `uploads/`
 - `POST /api/documents/search` — Hybrid (`pgvector` + BM25 + RRF + reranker) chunk search
 - `POST /api/documents/chat` — Grounded RAG chat answer with page/version citations
+- `POST /api/documents/chat/stream` — Server-Sent Events (SSE) streaming RAG chat endpoint (`status`, `sources`, `token`, `done`)
 
 ---
 
@@ -179,3 +180,46 @@ Tested with an 8-question evaluation suite across an 8-page PDF specification (`
 - **Expected Page Retrieval Hit Rate**: `100%` (`8/8`)
 - **Average Keyword Accuracy**: `96%` (`7/8` at `100%`, `1/8` at `67%`)
 - **BM25 Lexical Matches**: `9–20` matches on all `8/8` queries
+
+---
+
+## Decisions & Trade-offs
+
+1. **PostgreSQL + `pgvector` + In-Process Okapi BM25 vs. Separate Vector DB / Elasticsearch**
+   - **Decision**: Stored document metadata, `vector(768)` embeddings, and chunks in a single Supabase PostgreSQL database, and implemented Okapi BM25 (`k1 = 1.5`, `b = 0.75`) in TypeScript (`bm25.service.ts`) fused with `pgvector` via Reciprocal Rank Fusion (RRF).
+   - **Trade-off**: Zero extra infrastructure to provision or sync, and BM25 avoids PostgreSQL `websearch_to_tsquery`'s strict `AND` behavior on long natural-language questions. However, fetching a user's chunks into memory for BM25 will not scale indefinitely to tens of thousands of chunks per user without moving to a dedicated lexical index (e.g., ParadeDB/Elasticsearch).
+
+2. **`pdfjs-dist` Coordinate Table Reconstruction vs. Vision/OCR Pipeline**
+   - **Decision**: Used `pdfjs-dist` to extract `(x, y)` coordinates and font sizes per page, reconstructing multi-column tables into Markdown tables and inferring `headings`/`subheadings`.
+   - **Trade-off**: Fast, deterministic, and free of external OCR API costs for digital PDFs, while keeping page numbers exact for RAG citations. The trade-off is that complex nested/merged-cell tables or scanned image-only PDFs cannot be extracted without OCR.
+
+3. **LLM Reranking (with RRF Fallback) vs. Dedicated Cross-Encoder Service**
+   - **Decision**: Used Gemini (`gemini-3.5-flash-lite`) as a JSON-scoring reranker over the top 12 RRF candidates, falling back to RRF rank order on rate-limit or transient errors.
+   - **Trade-off**: Avoids hosting a Python/ONNX cross-encoder service while still boosting precision on multi-page specs. Adds one extra LLM call per query and ~1–2s of latency before streaming begins.
+
+4. **Single Unified Chatbot + Document Versioning (`is_latest`) vs. Multi-Session / Per-Doc Chats**
+   - **Decision**: Built one unified chatbot per user that always queries `is_latest = TRUE` documents, automatically retiring older versions on re-upload of the same filename.
+   - **Trade-off**: Simpler UX and prevents stale-document hallucinations, at the cost of not supporting side-by-side comparisons between `v1` and `v2` in chat.
+
+5. **SSE Streaming via `POST` (`fetch` + `ReadableStream`) & Comma-Separated API Key Rotation**
+   - **Decision**: Streamed status, sources, and tokens over `POST /api/documents/chat/stream` so JWT headers and JSON bodies work without exposing tokens in query strings, and added round-robin + failover rotation across comma-separated `GOOGLE_LLM_KEY` values.
+   - **Trade-off**: Improves perceived latency and resilience against Free Tier rate limits, though a failure mid-stream cannot seamlessly switch keys once tokens have already been flushed to the client.
+
+---
+
+## What We Chose Not to Build (and Why)
+
+- **OCR for Scanned PDFs**: Scanned/image-only PDFs are detected (`isScanned: true`) and flagged with a warning rather than silently indexed with garbage or sent through a slow/costly OCR pipeline, keeping upload latency predictable for digital documents.
+- **Separate Object Storage (S3 / Supabase Storage)**: Files are stored in `backend/uploads/` while parsed chunks and embeddings live in PostgreSQL. This keeps setup simple with zero extra cloud bucket credentials, though it assumes a persistent disk for raw file downloads in production.
+- **Server-Side Chat History Table**: Chat messages are persisted per user in browser `localStorage` rather than a `chat_messages` DB table to keep the backend focused on document ingestion, versioning, and RAG retrieval.
+- **OAuth / Refresh Token Rotation / Admin Panel**: Implemented stateless JWT + `bcryptjs` email/password auth with protected routes, deferring OAuth providers and multi-role admin controls as out of scope for the core document-chat workflow.
+
+---
+
+## Biggest Risks in This Product
+
+1. **Ephemeral Local File Storage on Free Cloud Hosts (Render)**: Local files in `backend/uploads/` are wiped when a free Render container sleeps or redeploys. While `users`, `documents` metadata, and `document_chunks` vectors remain safe in Supabase PostgreSQL, `GET /api/documents` currently reads raw file previews from disk if needed—so moving raw files to Supabase Storage/S3 or storing parsed text in PostgreSQL is the #1 production hardening step.
+2. **LLM Rate Limits & Latency Spikes**: Free-tier Gemini keys have strict RPM/TPM caps. Even with multi-key rotation, concurrent uploads or heavy chat traffic can hit `429` limits or cause reranker fallbacks.
+3. **In-Memory BM25 Scaling**: Loading all `document_chunks` for a user to compute BM25 works cleanly for dozens of documents, but will become a memory/latency bottleneck if a single workspace grows to thousands of large PDFs.
+4. **Prompt Injection Inside Uploaded Documents**: Because retrieved document chunks are injected into the LLM prompt, a maliciously crafted PDF could attempt to override instructions. Strict system framing and grounding checks mitigate this, but untrusted multi-tenant documents remain a security consideration.
+5. **Scanned PDFs & Complex Tables**: Image-only PDFs require an OCR step before they become searchable, and complex PDFs with multi-line wrapped table cells may still split rows imperfectly.
